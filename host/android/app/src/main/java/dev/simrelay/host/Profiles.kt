@@ -190,6 +190,27 @@ object VendorAudio {
         }.filter { it[2] != "MultiMedia1" }.groupingBy { it[1] }.eachCount().maxByOrNull { it.value }?.key
     }
 
+    private val PATH = Regex("""<path name="([^"]+)">(.*?)</path>""", RegexOption.DOT_MATCHES_ALL)
+    private val OUT_PATH = Regex("""^(voice-|voip-)?(handset|speaker|headphones|headset|earpiece|receiver)""")
+    private val NUMBER_CTL = Regex("""<ctl name="([^"]+)" value="(\d+)"\s*/>""")
+    private val CAPTURE_SIDE = Regex("""(?i)(^|[ _]|AIF\d)(TX\d*|ADC\d*|DEC\d*|MIC\d*|CAPTURE|IIR\d*|LOOPBACK)([ _]|$)""")
+    /** Named like a volume, but zero is not its quiet end (or it is a switch): left alone. */
+    private val NOT_A_LEVEL = Regex("""(?i)attenuation|ramp|mute""")
+
+    /**
+     * The volume controls the phone's own files set on its earpiece, speaker and headphone paths: the knobs of
+     * whatever drives those outputs on this phone (a codec, or a separate amplifier chip with names of its own).
+     * Only ones the file gives a plain number above zero (a control whose values are names is a choice, and its first
+     * entry need not be the quietest), with "volume" in the name, none of the recording side, and no attenuation, ramp or mute (seen in 6400 mixer files
+     * of the firmware corpus, 28 Nov 2026: 52 kinds of names pass, most of them the codecs' RX, HPH and LINEOUT volumes).
+     */
+    fun outputVolumes(mixers: List<String>): List<String> = mixers.flatMap { x ->
+        PATH.findAll(x).filter { OUT_PATH.containsMatchIn(it.groupValues[1].lowercase()) && "mic" !in it.groupValues[1].lowercase() }
+            .flatMap { NUMBER_CTL.findAll(it.groupValues[2]) }
+            .filter { it.groupValues[2].toInt() > 0 && it.groupValues[1].contains("volume", ignoreCase = true) && !CAPTURE_SIDE.containsMatchIn(it.groupValues[1]) && !NOT_A_LEVEL.containsMatchIn(it.groupValues[1]) }
+            .map { it.groupValues[1] }.toList()
+    }.distinct()
+
     /**
      * The in-call music route when the vendor's files name none: the sound card's own. A custom ROM's audio files can
      * leave the path out while its kernel still has the control and the stream: a Mi 6 on LineageOS 22 (the only way
@@ -262,7 +283,7 @@ object AutoProfile {
             "inject":{"pcm":$pcm,"rate":48000,"channels":2,"route_by_session":{"1":${JSONObject.quote(inj1)},"2":${JSONObject.quote(inj2)}}},
             "mute":{"tx":"Voice Tx Device Mute","rx":"Voice Rx Device Mute","vsid":4294967295,"ramp_ms":20}}""")
         if (vendor == null) json.put("route_from", "sound card")      // for the report: the vendor's files named none
-        val quiet = hostVolumes(has)
+        val quiet = hostVolumes(has, mixers)
         if (quiet.isNotEmpty()) json.put("call_controls", JSONObject().apply { quiet.forEach { put(it, 0) } })
         return Profile(json.getString("id"), json, "auto") to
             "inject PCM $pcm, routes '$inj1' / '$inj2'" + (if (vendor == null) " (from the sound card: the vendor paths name none)" else "") +
@@ -270,18 +291,23 @@ object AutoProfile {
     }
 
     /**
-     * The codec's own playback volumes on this card (earpiece, headphones, speaker), to hold at nothing while the
-     * phone's call runs. "Voice Rx Device Mute" silences the caller's voice on the host, but not what Android itself
-     * plays into the call's earpiece: on a network that sends no ringing tone of its own, Android's phone service
-     * plays one there for as long as the far end rings, and a host on a desk was heard ringing through every outgoing
-     * call (a Poco X3 NFC, 28 Nov 2026; Telecom's own record: STOP_RINGBACK at the call's end). Neither the caller's
-     * audio the host captures nor what it injects passes these volumes: both are taken and given inside the modem's
-     * voice path. Names as Qualcomm's codecs have them: RX_RXn (the newer "bolero" codec macros), RXn (WCD9335/934x
-     * and the SoCs' internal codecs), WSA_RXn (the smart speaker amplifiers), each with its "Mix" twin.
+     * The volumes on the way to the host's own earpiece, headphones and speaker, to hold at nothing while the phone's
+     * call runs. "Voice Rx Device Mute" silences the caller's voice on the host, but not what Android itself plays
+     * into the call's earpiece: on a network that sends no ringing tone of its own, Android's phone service plays one
+     * there for as long as the far end rings, and a host on a desk was heard ringing through every outgoing call (a
+     * Poco X3 NFC, 28 Nov 2026; Telecom's own record: STOP_RINGBACK at the call's end). Neither the caller's audio
+     * the host captures nor what it injects passes these volumes: both are taken and given inside the modem's voice
+     * path.
+     *
+     * First the ones the phone's own files set on its output paths ([VendorAudio.outputVolumes]): which chip drives
+     * the earpiece differs by phone, and that Poco's is a separate amplifier ("TAS256X PLAYBACK VOLUME LEFT") the
+     * codec's volumes never touch, so holding only those (host 0.12.43) changed nothing there. Then the codec's own,
+     * as Qualcomm's codecs name them: RX_RXn (the newer "bolero" codec macros), RXn (WCD9335/934x and the SoCs'
+     * internal codecs), WSA_RXn (the smart speaker amplifiers), each with its "Mix" twin.
      */
-    internal fun hostVolumes(has: (String) -> Boolean): List<String> =
-        ((0..2).map { "RX_RX$it" } + (0..8).map { "RX$it" } + (0..1).map { "WSA_RX$it" })
-            .flatMap { listOf("$it Digital Volume", "$it Mix Digital Volume") }.filter(has).take(24)
+    internal fun hostVolumes(has: (String) -> Boolean, mixers: List<String> = emptyList()): List<String> =
+        (VendorAudio.outputVolumes(mixers) + ((0..2).map { "RX_RX$it" } + (0..8).map { "RX$it" } + (0..1).map { "WSA_RX$it" })
+            .flatMap { listOf("$it Digital Volume", "$it Mix Digital Volume") }).distinct().filter(has).take(24)
 }
 
 /**

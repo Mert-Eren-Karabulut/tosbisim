@@ -1,5 +1,11 @@
 [
   {
+    "version": "0.12.45",
+    "code": 81,
+    "en": "The host could still be heard ringing during an outgoing call on some phones. The last update held the sound chip's own volumes at zero during a call, but on a Poco X3 NFC the earpiece and speakers are driven by a separate amplifier with a volume of its own, which was not touched.\nThe host now reads from the phone's own audio files which volumes sit on the way to its earpiece, speaker and headphones, and holds those at zero for as long as your phone's call runs. It also checks during the call that they are still at zero, because some of these chips do not tell when the phone's audio service sets them again.",
+    "tr": "Bazı telefonlarda giden aramada ana cihazın çaldığı hâlâ duyulabiliyordu. Önceki güncelleme arama sırasında ses yongasının kendi ses düzeylerini sıfırda tutuyordu; ancak Poco X3 NFC'de ahizeyi ve hoparlörleri, kendi ses düzeyi olan ayrı bir yükselteç sürüyor ve ona dokunulmuyordu.\nAna cihaz artık ahizesine, hoparlörüne ve kulaklığına giden yolda hangi ses düzeylerinin bulunduğunu telefonun kendi ses dosyalarından okuyor ve telefonunuzdaki arama sürdüğü sürece bunları sıfırda tutuyor. Arama sırasında hâlâ sıfırda olduklarını da denetliyor, çünkü bu yongaların bazıları telefonun ses hizmeti onları yeniden ayarladığında haber vermiyor."
+  },
+  {
     "version": "0.12.44",
     "code": 80,
     "en": "Calls over Bluetooth could turn choppy and stay that way: the other side's voice went missing for a moment and then arrived in a rush, in every call, until the host was restarted. For a call the host asks Bluetooth for a faster rhythm than the one it idles on. After the host's Bluetooth had restarted once (its own repair of a silent connection, or someone switching it off and on), that request went nowhere and each call ran on the slow idle rhythm. A Redmi Note 10 Pro with a Galaxy S23 Ultra showed this.\nThe host now notices when the request is not taken and sets it up anew, and it starts fresh whenever Bluetooth restarts. A call's quality numbers also say which rhythm the call really ran on.\nOn some phones the host app closed the moment it started, again and again: its notification used one of Android's own icons, which that maker's Android does not have. The host now brings its own icon. A OnePlus 8 Pro on Android 15 showed this.",

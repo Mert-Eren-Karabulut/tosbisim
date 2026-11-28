@@ -69,6 +69,32 @@ class AutoProfileTest {
         assertNull(build(none, card = sagit - "MultiMedia1 Mixer VOC_REC_DL").first)
     }
 
+    @Test fun theVolumesThePhonesOwnFilesSetOnItsOutputsAreHeldToo() {
+        // A Poco X3 NFC: the earpiece and the speakers hang on a separate amplifier, the codec's volumes are not on the way
+        val paths = stockPaths.replace("</mixer>", """
+            <path name="dmic4"><ctl name="TX_DEC3 Volume" value="84" /></path>
+            <path name="handset">
+                <ctl name="TERT_MI2S_RX Channels" value="One" />
+                <ctl name="TAS256X PLAYBACK VOLUME LEFT" value="51" />
+                <ctl name="TAS256X RX MODE LEFT" value="Receiver" />
+                <ctl name="TAS256X ASI Left Switch" value="1" />
+            </path>
+            <path name="voice-handset"><path name="handset" /></path>
+            <path name="speaker-right"><ctl name="TAS256X PLAYBACK VOLUME RIGHT" value="52" /><ctl name="EAR PA GAIN" value="G_6_DB" /></path>
+            <path name="headset-mic"><ctl name="ADC2 Volume" value="12" /></path>
+            <path name="headphones"><ctl name="HPHL Volume" value="20" /><ctl name="Missing Volume" value="3" /><ctl name="Zero Volume" value="0" />
+                <ctl name="AIF1TX1 Input 1 Volume" value="32" /><ctl name="L Knee Ramp Volume Attenuation" value="2" /><ctl name="AMP Master Volume Mute" value="1" /></path>
+            </mixer>""")
+        assertEquals(listOf("TAS256X PLAYBACK VOLUME LEFT", "TAS256X PLAYBACK VOLUME RIGHT", "HPHL Volume", "Missing Volume"), VendorAudio.outputVolumes(listOf(paths)))
+        val card = sagit + setOf("TAS256X PLAYBACK VOLUME LEFT", "TAS256X PLAYBACK VOLUME RIGHT", "HPHL Volume", "Zero Volume", "TX_DEC3 Volume", "ADC2 Volume",
+            "RX_RX0 Digital Volume", "EAR PA GAIN")
+        val (p, said) = build(listOf(paths), card = card - sagit.filter { "Digital Volume" in it }.toSet() + "RX_RX0 Digital Volume")
+        val cc = p!!.json.getJSONObject("call_controls")
+        assertEquals(setOf("TAS256X PLAYBACK VOLUME LEFT", "TAS256X PLAYBACK VOLUME RIGHT", "HPHL Volume", "RX_RX0 Digital Volume"), cc.keys().asSequence().toSet())
+        assertTrue(said, said.endsWith(", 4 host volume controls held at 0 in a call"))
+        assertTrue(p.daemonSetLines().contains("SET call TAS256X PLAYBACK VOLUME LEFT=0"))
+    }
+
     @Test fun theHostsOwnVolumesAreHeldSilentInACall() {
         // A Poco X3 NFC's codec: three playback volumes and their mix twins; no call control where the card has none
         val poco = sagit + setOf("RX_RX0 Digital Volume", "RX_RX1 Digital Volume", "RX_RX2 Digital Volume", "RX_RX0 Mix Digital Volume",

@@ -604,7 +604,13 @@ static void drain_ctl_events(void) {
             if (g_call && !is_device_mute(ev.data.elem.id.numid)) route_changed = 1;
         }
     }
-    if (route_changed) reassert_device_mutes();
+    if (route_changed) {
+        reassert_device_mutes();
+        // The call's held controls too, by reading them back: not every driver tells of a write to its own control
+        // (an amplifier's volume set anew by the phone's audio service as it switches a path on came with no event,
+        // so the value held for the call was gone and nothing here knew). The same budget as any re-apply.
+        for (int i = 0; i < g_nm; i++) if (!g_m[i].write_only) reapply_in(g_m, g_nm, g_m[i].numid);
+    }
 }
 
 // ------------------------------------------------------------------ protocol
