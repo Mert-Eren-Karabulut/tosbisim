@@ -189,7 +189,9 @@ class HostService : Service() {
         return Notification.Builder(this, "host")
             .setContentTitle(getString(R.string.app_name))
             .setContentText(getString(R.string.notif_text))
-            .setSmallIcon(android.R.drawable.stat_sys_phone_call)
+            // Our own drawing: Android's stat_sys_phone_call is not in every maker's build, and a notification whose icon
+            // cannot be made ends the app at once, again at each start (a OnePlus 8 Pro on Android 15, 25 Nov 2026)
+            .setSmallIcon(R.drawable.ic_stat_host)
             // Tapping it opens setup and status (after the module's restart this is how people find the next step)
             .setContentIntent(android.app.PendingIntent.getActivity(this, 0, Intent(this, SetupActivity::class.java),
                 android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT))

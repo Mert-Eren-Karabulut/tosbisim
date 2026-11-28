@@ -142,7 +142,8 @@ object CallAudioCheck {
             .put("slowest_write_ms", b.slowestMs).put("stalls", b.stalls)
             .put("frames_per_write", if (b.writes > 0) "%.2f".format(java.util.Locale.ROOT, b.framesOut.toDouble() / b.writes) else "-")
             .put("bridges", b.sessions).put("held", held)
-            .put("ble_interval_ms", BleLink.lastIntervalMs)
+            // The rate the call ran on, not the idle one asked back as it ended (which is what this said before 0.12.44)
+            .put("ble_interval_ms", BleLink.callIntervalMs.takeIf { it > 0 } ?: BleLink.lastIntervalMs).put("fast_link", BleLink.fastAsk)
             // The link's radio mode (sending/receiving), what was asked and heard about it, and the scans sharing the radio
             .put("phy", LinkRadio.inUse).put("phy_log", LinkRadio.history()).put("bt_scans", look?.scans.orEmpty())
             // What the chip did with the call's last seconds and what the link agreed on ([HciRing])
