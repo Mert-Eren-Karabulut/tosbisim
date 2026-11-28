@@ -203,8 +203,10 @@ object Daemon {
             // measurements) only if this card has every control it drives; else this phone's own audio files decide
             // (31 Oct 2026). A phone's own measured profile is kept as it is, with a note in the log.
             if (p != null && !fitTried) {
+                // No answer is the daemon going away (being swapped for an update's new one): the check then counts as
+                // not made and the next connection makes it, instead of a profile judged against a card nobody asked
+                val (fit, why) = p.onThisCard({ n -> (send("HAS $n") ?: throw java.io.IOException("no answer from the daemon")).startsWith("OK") }, AsoundPcm.byName())
                 fitTried = true
-                val (fit, why) = p.onThisCard({ n -> send("HAS $n")?.startsWith("OK") == true }, AsoundPcm.byName())
                 when {
                     fit != null -> profile = fit
                     p.source == "family" -> {
@@ -217,8 +219,11 @@ object Daemon {
             }
             // No shipped profile (or none that fits): try one from the phone's own audio files once (the call test still decides).
             if (profile == null && !autoTried) {
-                autoTried = true
                 profile = AutoProfile.build { n -> send("HAS $n") }
+                // The daemon went away under the questions: not a try. This connection is closed (the catch below) and
+                // the next one, to the daemon that is up by then, asks again.
+                if (profile == null && AutoProfile.daemonGone) throw java.io.IOException("auto profile: the daemon stopped answering")
+                autoTried = true
                 Log.i(TAG, "profile: ${profile?.let { "${it.id} (auto)" } ?: "none, Basic mode"}")
                 if (profile != null) Relay.voiceChanged()          // the phone's Host tab offers the call test now
                 // What the auto profile found (or why not) is the one thing we can't learn from firmware dumps

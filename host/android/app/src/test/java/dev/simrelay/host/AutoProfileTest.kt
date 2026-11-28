@@ -93,6 +93,12 @@ class AutoProfileTest {
         assertEquals(setOf("TAS256X PLAYBACK VOLUME LEFT", "TAS256X PLAYBACK VOLUME RIGHT", "HPHL Volume", "RX_RX0 Digital Volume"), cc.keys().asSequence().toSet())
         assertTrue(said, said.endsWith(", 4 host volume controls held at 0 in a call"))
         assertTrue(p.daemonSetLines().contains("SET call TAS256X PLAYBACK VOLUME LEFT=0"))
+        // The amplifier's own "stay muted" switch is held on with them where the card has it
+        assertFalse(cc.has("SmartPA System Mute"))
+        val (muted, saidMuted) = build(listOf(paths), card = card + "SmartPA System Mute")
+        assertEquals(1, muted!!.json.getJSONObject("call_controls").getInt("SmartPA System Mute"))
+        assertTrue(muted.daemonSetLines().contains("SET call SmartPA System Mute=1"))
+        assertTrue(saidMuted, saidMuted.endsWith(", amplifier kept muted in a call (SmartPA System Mute)"))
     }
 
     @Test fun theHostsOwnVolumesAreHeldSilentInACall() {

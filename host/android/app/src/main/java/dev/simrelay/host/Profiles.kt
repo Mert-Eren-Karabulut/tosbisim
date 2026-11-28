@@ -236,9 +236,19 @@ object AutoProfile {
     @Volatile var why = ""; private set
 
     /** [ask]: simrelayd's reply to "HAS <control>" (null when the daemon didn't answer). */
-    fun build(ask: (String) -> String?): Profile? = runCatching {
-        why = ""
-        val has = { n: String -> ask(n)?.startsWith("OK") == true }
+    /**
+     * The last [build] ended because the daemon stopped answering, not because the phone has no profile: the caller
+     * tries again on its next connection. A host that updated to a build with a new daemon asked the old one, which
+     * was just being swapped: "Broken pipe", then Basic mode and a "no profile" report for the two seconds until the
+     * new daemon was up and [Daemon.reconnect] asked again (a Poco X3 NFC, 28 Nov 2026). Now neither is said.
+     */
+    @Volatile var daemonGone = false; private set
+
+    fun build(asking: (String) -> String?): Profile? = runCatching {
+        why = ""; daemonGone = false
+        // No answer at all is the daemon going away (it answers every HAS), never "the card lacks this control"
+        val ask = { n: String -> asking(n) ?: throw java.io.IOException("no answer from the daemon") }
+        val has = { n: String -> ask(n).startsWith("OK") }
         val files = VendorAudio.files()
         files.firstOrNull { it.name == "audio_device.xml" }?.let { return@runCatching MtkAutoProfile.build(it.readText(), has) }
         // Samsung's pre-ABOX Exynos (custom ROMs only): known by its kernel controls, whatever the ROM's audio files say
@@ -252,7 +262,7 @@ object AutoProfile {
         why = found
         Log.i(TAG, "auto profile${if (p != null) " built" else ""}: $found")
         p
-    }.onFailure { Log.w(TAG, "auto profile: $it") }.getOrNull()
+    }.onFailure { daemonGone = it is java.io.IOException; Log.w(TAG, "auto profile: $it") }.getOrNull()
 
     /**
      * Qualcomm's legacy voice path: the profile, or null, and what to say about it. The in-call music route comes
@@ -284,11 +294,22 @@ object AutoProfile {
             "mute":{"tx":"Voice Tx Device Mute","rx":"Voice Rx Device Mute","vsid":4294967295,"ramp_ms":20}}""")
         if (vendor == null) json.put("route_from", "sound card")      // for the report: the vendor's files named none
         val quiet = hostVolumes(has, mixers)
-        if (quiet.isNotEmpty()) json.put("call_controls", JSONObject().apply { quiet.forEach { put(it, 0) } })
+        // An amplifier's own "stay muted" switch, where the card has one, held on for the call. Texas Instruments'
+        // TAS256x (a Poco X3 NFC's earpiece and speakers): the chip loses a volume written to it whenever it is reset
+        // or powered up anew and its driver does not write it again, so the zero held above could be gone by the time
+        // Android's ringing tone played (host 0.12.45, 28 Nov 2026: still heard). With this switch on, the driver
+        // turns every power-up of the amplifier into a muted one (its source: mb_mute in tas256x_set_power_state);
+        // it only sets a flag, so there is nothing to undo on the chip when the call ends and it is switched back.
+        val ampMute = AMP_MUTES.filter(has)
+        if (quiet.isNotEmpty() || ampMute.isNotEmpty())
+            json.put("call_controls", JSONObject().apply { quiet.forEach { put(it, 0) }; ampMute.forEach { put(it, 1) } })
         return Profile(json.getString("id"), json, "auto") to
             "inject PCM $pcm, routes '$inj1' / '$inj2'" + (if (vendor == null) " (from the sound card: the vendor paths name none)" else "") +
-                if (quiet.isEmpty()) "" else ", ${quiet.size} host volume controls held at 0 in a call"
+                (if (quiet.isEmpty()) "" else ", ${quiet.size} host volume controls held at 0 in a call") +
+                if (ampMute.isEmpty()) "" else ", amplifier kept muted in a call (${ampMute.joinToString()})"
     }
+
+    private val AMP_MUTES = listOf("SmartPA System Mute")
 
     /**
      * The volumes on the way to the host's own earpiece, headphones and speaker, to hold at nothing while the phone's

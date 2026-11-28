@@ -1,5 +1,11 @@
 [
   {
+    "version": "0.12.46",
+    "code": 82,
+    "en": "The host could still be heard ringing during an outgoing call on a Poco X3 NFC, also after the last update. Its earpiece and speakers hang on a separate amplifier, and that chip forgets the volume it was given whenever it powers up anew, so the zero the host had set could be gone by the time the ringing tone played.\nThe host now also switches on the amplifier's own \"stay muted\" setting for as long as your phone's call runs, on phones that have it, and switches it back when the call ends.\nWhile an update renewed the host's audio service, the host could show \"no call audio on this phone yet\" for a moment and report that to us, because it had asked the old service just as it was being replaced. It now waits for the new service and asks that.",
+    "tr": "Poco X3 NFC'de giden aramada ana cihazın çaldığı, son güncellemeden sonra da duyulabiliyordu. Ahizesi ve hoparlörleri ayrı bir yükselteçe bağlı ve bu yonga yeniden her açıldığında kendisine verilen ses düzeyini unutuyor; ana cihazın ayarladığı sıfır, çalma sesi geldiğinde kaybolmuş olabiliyordu.\nAna cihaz artık, bu ayarın bulunduğu telefonlarda, telefonunuzdaki arama sürdüğü sürece yükseltecin kendi \"sessiz kal\" ayarını da açıyor ve arama bitince geri kapatıyor.\nBir güncelleme ana cihazın ses hizmetini yenilerken ana cihaz bir an için \"bu telefonda henüz arama sesi yok\" gösterebiliyor ve bunu bize bildiriyordu, çünkü eski hizmete tam o değiştirilirken sormuştu. Artık yeni hizmeti bekleyip ona soruyor."
+  },
+  {
     "version": "0.12.45",
     "code": 81,
     "en": "The host could still be heard ringing during an outgoing call on some phones. The last update held the sound chip's own volumes at zero during a call, but on a Poco X3 NFC the earpiece and speakers are driven by a separate amplifier with a volume of its own, which was not touched.\nThe host now reads from the phone's own audio files which volumes sit on the way to its earpiece, speaker and headphones, and holds those at zero for as long as your phone's call runs. It also checks during the call that they are still at zero, because some of these chips do not tell when the phone's audio service sets them again.",
