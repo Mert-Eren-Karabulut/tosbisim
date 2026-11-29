@@ -44,6 +44,14 @@ class ProfileFitTest {
         assertEquals(23, s20fe.onThisCard({ true }, emptyMap()).first!!.pcm("inject"))
     }
 
+    @Test fun aQualcommProfileLearnsTheCardsVoiceSessionPcms() {
+        val fit = s20fe.onThisCard({ true }, mapOf("MultiMedia1" to 0, "MultiMedia9" to 23, "VoiceMMode1" to 2, "VoiceMMode2" to 15)).first!!
+        assertTrue(fit.daemonSetLines().containsAll(listOf("SET voice.pcm.1 2", "SET voice.pcm.2 15")))
+        // A MediaTek profile never does: its sessions aren't Qualcomm's
+        assertTrue(redmi.onThisCard({ true }, redmiPcms + mapOf("VoiceMMode1" to 2, "VoiceMMode2" to 15)).first!!.daemonSetLines().contains("SET voice.pcm.1 -1"))
+        assertTrue(s20fe.onThisCard({ true }, emptyMap()).first!!.daemonSetLines().contains("SET voice.pcm.2 -1"))
+    }
+
     @Test fun everyControlIsChecked() {
         val names = s20fe.controlNames()
         for (n in listOf("MultiMedia1 Mixer VOC_REC_DL", "Incall_Music Audio Mixer MultiMedia9", "Incall_Music_2 Audio Mixer MultiMedia9",

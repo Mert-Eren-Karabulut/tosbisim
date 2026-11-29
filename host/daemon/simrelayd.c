@@ -19,12 +19,13 @@
 //   IFSTATS <iface>  -> OK rx=<bytes> tx=<bytes>   (hotspot data counter; sysfs needs root)
 //   NEIGH <iface>    -> OK <n> <mac>,<ip>;...      (hotspot devices from the kernel ARP table; Android 13
 //                                                   withholds TetheredClient details without NETWORK_SETTINGS)
-//   SET keys: capture, rec_config, inject.1, inject.2, mute.tx, mute.rx, mute.vsid, mute.ramp
+//   SET keys: capture, rec_config, inject.1, inject.2, mute.tx, mute.rx, mute.vsid, mute.ramp,
+//             voice.pcm.1, voice.pcm.2 (the two voice sessions' own PCMs, -1 = not known: see follow_session)
 //   HAS <control>  -> OK count=n [items=a|b|c] | ERR   (auto profiles: a control on this card, an enum's options)
 //   TUNE [p k per] -> OK prime= keep= period=   (jitter-buffer frames, inject PCM period; live)
 //   FRAME_MAX <n>  -> OK | ERR   (each 10 ms frame of the caller's audio at most n bytes, 0 = no cap; until the next
 //                                 audio client: for a Bluetooth link that carries very little per slot)
-//   AUDIO?         -> OK call= session= silence= cap= voiced= sent= played= peak= txdrop= noclient= recv= plc=
+//   AUDIO?         -> OK call= session= asked= silence= cap= voiced= sent= played= peak= txdrop= noclient= recv= plc=
 //                     starved= live= capms= caperr=   (this call's totals: the call test, the app's end-of-call checks)
 //   Box mode (box.c): SCREEN_OFF | WAKE | POWERKEY 1|0 | ROLE <role> <pkg> | CHARGE <percent> | CHARGE? -> OK <node>|ERR
 //                     NETBLOCK <uid> <0|1> (iptables chain tosbisim_block)
@@ -92,6 +93,8 @@ static int g_exit_code = 0;
 static managed_t g_perm[MAX_MANAGED];
 static int g_np = 0;
 static int g_call = 0, g_session = 0;
+static int g_asked = 0;               // the session CALL_START named; g_session is the one in use (see follow_session)
+static struct timespec g_follow_until; // until then the main loop looks by itself for the phone's voice session
 static unsigned g_remutes = 0;        // device-mute re-asserts this call (see drain_ctl_events)
 static volatile sig_atomic_t g_stop = 0;
 
@@ -100,7 +103,8 @@ static struct {
     char mute_tx[NAME_LEN], mute_rx[NAME_LEN];
     long long vsid, ramp;
     int capture_pcm, capture_rate, capture_channels, inject_pcm, inject_rate, inject_channels, loopback;
-} p = { .capture_rate = 16000, .capture_channels = 1, .mute_tx = "Voice Tx Device Mute", .mute_rx = "Voice Rx Device Mute",
+    int voice_pcm[2];
+} p = { .voice_pcm = { -1, -1 }, .capture_rate = 16000, .capture_channels = 1, .mute_tx = "Voice Tx Device Mute", .mute_rx = "Voice Rx Device Mute",
         .vsid = 4294967295LL /* ALL_SESSION_VSID */, .ramp = 20,
         .capture_pcm = 0, .inject_pcm = 0 /* every profile sets inject.pcm */, .inject_rate = 48000, .inject_channels = 2 };
 
@@ -506,16 +510,91 @@ static void restore_all(const char *why) {
     g_nm = 0;
     g_call = 0;
     g_session = 0;
+    g_asked = 0;
     clear_device_mutes();
     if (g_ctl >= 0 && !g_safe) unlink(CALL_ORIG);   // restored (in safe mode nothing was, nor could be)
 }
 
+// ------------------------------------------------------------------ the voice session a call really runs on
+//
+// Qualcomm plays "Incall_Music" into a call of the first voice session only and "Incall_Music_2" into one of the
+// second, and which session a call gets is the choice of the phone's own audio software. It mostly follows the SIM's
+// slot, and the slot is all the app knows when it sends CALL_START. A Nokia 3.2 ran its calls on the first session
+// with its SIM in the second slot: the far end heard nothing of the phone's user (27 Nov 2026). The kernel shows the
+// choice: a session's own PCM (VoiceMMode1 / VoiceMMode2) is held open by the phone's audio while the call's voice
+// path runs. The slot's session stands unless exactly one of the two is open and it is the other one: a phone where
+// nothing can be read, or nothing is open yet, behaves as it always did.
+
+// Is this PCM's playback side held open by someone? 1 / 0, -1 when it can't be told. Read-only: the count `aplay -l`
+// prints as subdevices in use.
+static int pcm_held(int device) {
+    struct snd_pcm_info info;
+    memset(&info, 0, sizeof(info));
+    if (g_ctl < 0 || device < 0) return -1;
+    info.device = (unsigned)device;
+    info.stream = SNDRV_PCM_STREAM_PLAYBACK;
+    if (ioctl(g_ctl, SNDRV_CTL_IOCTL_PCM_INFO, &info) < 0 || info.subdevices_count == 0) return -1;
+    return info.subdevices_avail < info.subdevices_count;
+}
+
+// The session the phone's call audio runs on, from what each session's PCM says ([pcm_held]): 1 or 2, 0 = can't tell.
+static int session_of(int held1, int held2) {
+    if (held1 == 1 && held2 == 0) return 1;
+    if (held1 == 0 && held2 == 1) return 2;
+    return 0;
+}
+
+static int live_session(void) {
+    if (p.voice_pcm[0] < 0 || p.voice_pcm[1] < 0 || p.voice_pcm[0] == p.voice_pcm[1]) return 0;
+    return session_of(pcm_held(p.voice_pcm[0]), pcm_held(p.voice_pcm[1]));
+}
+
+// The first managed control of this name gets its original value back and is ours no longer.
+static void unmanage(const char *name, const char *why) {
+    for (int i = 0; i < g_nm; i++) {
+        if (strcmp(g_m[i].name, name) != 0) continue;
+        if (!g_m[i].write_only) ctl_restore(&g_m[i]);
+        LOGI("restored '%s' (%s)", name, why);
+        memmove(&g_m[i], &g_m[i + 1], sizeof(managed_t) * (size_t)(g_nm - i - 1));
+        g_nm--;
+        return;
+    }
+}
+
+// During a call: the phone's voice session is another one than the route in use is for, so the route follows it.
+// The old route goes first: the inject stream is then without a route for a moment (its writes fail and are retried),
+// never on both. Called at control events (a voice path that starts sets hundreds of controls) and, until a session
+// was seen, from the main loop.
+static void follow_session(void) {
+    if (!g_call) return;
+    int live = live_session();
+    if (live == 0) return;
+    g_follow_until.tv_sec = 0;                     // seen: from here on control events are enough
+    if (live == g_session) return;
+    const char *old = g_session == 2 ? p.inject2 : p.inject1, *now = live == 2 ? p.inject2 : p.inject1;
+    LOGW("the phone's call audio runs on voice session %d (the SIM's slot said %d): session %d -> %d",
+         live, g_asked, g_session, live);
+    g_session = live;
+    if (strcmp(old, now) == 0) return;             // one route for both sessions
+    long long on = 1;
+    unmanage(old, "the other voice session");
+    manage(now, &on, 1, 0);
+    call_orig_save();
+}
+
 static int call_start(int session) {
-    if (g_call && session == g_session) {      // duplicate (e.g. host app reconnect): keep the running call
+    if (g_call && session == g_asked) {        // duplicate (e.g. host app reconnect): keep the running call
         LOGI("CALL_START session=%d: already active, ignored", session);
         return g_nm;
     }
     if (g_call) restore_all("new CALL_START");
+    g_asked = session;
+    // A voice path that is up already says which session it is (see above); else the slot's, until one shows
+    int live = live_session();
+    if (live != 0 && live != session) {
+        LOGW("the phone's call audio runs on voice session %d (the SIM's slot said %d)", live, session);
+        session = live;
+    }
     const char *inject = session == 2 ? p.inject2 : p.inject1;
     long long on = 1, mono = 1;
     long long mute[3] = { 1, p.vsid, p.ramp };
@@ -529,12 +608,18 @@ static int call_start(int session) {
     g_call = 1;
     g_session = session;
     g_remutes = 0;
+    // Not seen yet: the main loop looks for 10 s (dialling: the phone's voice path may start after this)
+    g_follow_until.tv_sec = 0;
+    if (live == 0 && p.voice_pcm[0] >= 0 && p.voice_pcm[1] >= 0) {
+        clock_gettime(CLOCK_MONOTONIC, &g_follow_until);
+        g_follow_until.tv_sec += 10;
+    }
     audio_cfg_t ac = { .card = g_card, .capture_pcm = p.capture_pcm, .capture_rate = p.capture_rate,
                        .capture_channels = p.capture_channels, .inject_pcm = p.inject_pcm,
                        .inject_rate = p.inject_rate, .inject_channels = p.inject_channels, .loopback = p.loopback };
     audio_call_begin(&ac);
     call_orig_save();                            // after the audio starts: the file's fsync must not delay it
-    LOGI("CALL_START session=%d: %d controls applied", session, applied);
+    LOGI("CALL_START session=%d%s: %d controls applied", session, session != g_asked ? " (asked for the other)" : "", applied);
     return applied;
 }
 
@@ -611,6 +696,7 @@ static void drain_ctl_events(void) {
         // so the value held for the call was gone and nothing here knew). The same budget as any re-apply.
         for (int i = 0; i < g_nm; i++) if (!g_m[i].write_only) reapply_in(g_m, g_nm, g_m[i].numid);
     }
+    follow_session();
 }
 
 // ------------------------------------------------------------------ protocol
@@ -692,6 +778,8 @@ static int set_key(const char *key, const char *val) {
     if (strcmp(key, "mute.ramp") == 0) { p.ramp = strtoll(val, NULL, 0); return 0; }
     if (strcmp(key, "capture.pcm") == 0) { p.capture_pcm = atoi(val); return 0; }
     if (strcmp(key, "inject.pcm") == 0) { p.inject_pcm = atoi(val); return 0; }
+    if (strcmp(key, "voice.pcm.1") == 0) { p.voice_pcm[0] = atoi(val); return 0; }
+    if (strcmp(key, "voice.pcm.2") == 0) { p.voice_pcm[1] = atoi(val); return 0; }
     if (strcmp(key, "capture.rate") == 0) { p.capture_rate = atoi(val); return 0; }
     if (strcmp(key, "capture.channels") == 0) { p.capture_channels = atoi(val); return 0; }
     if (strcmp(key, "call") == 0) return call_control_add(val);
@@ -728,7 +816,7 @@ static void handle_line(int fd, char *line) {
         int session = s ? atoi(s) : 1;
         if (session != 1 && session != 2) { reply(fd, "ERR session must be 1 or 2"); return; }
         int n = call_start(session);
-        reply(fd, "OK applied=%d", n);
+        reply(fd, "OK applied=%d session=%d", n, g_session);
     } else if (strcmp(cmd, "IFSTATS") == 0) {
         long long rx = 0, tx = 0;
         if (ifstats(strtok(NULL, " "), &rx, &tx) < 0) reply(fd, "ERR no such interface");
@@ -759,7 +847,7 @@ static void handle_line(int fd, char *line) {
     } else if (strcmp(cmd, "AUDIO?") == 0) {            // call test: did audio flow both ways
         char t[320];
         audio_totals(t, sizeof(t));
-        reply(fd, "OK call=%d session=%d silence=%d %s", g_call, g_session, g_np, t);
+        reply(fd, "OK call=%d session=%d asked=%d silence=%d %s", g_call, g_session, g_asked, g_np, t);
     } else if (strcmp(cmd, "STALL") == 0) {             // STALL <ms>: debug, one inject-loop stall
         char *v = strtok(NULL, " ");
         audio_stall(v ? atoi(v) : 0);
@@ -967,9 +1055,13 @@ int main(int argc, char **argv) {
         long long wait_ms = (heartbeat.tv_sec - now.tv_sec) * 1000LL;
         int crumb = crumb_tick();
         if (crumb >= 0 && crumb + 50 < wait_ms) wait_ms = crumb + 50;
+        // A call whose voice session wasn't seen yet: look four times a second, for 10 s at most (follow_session)
+        int following = g_call && g_follow_until.tv_sec != 0 && now.tv_sec < g_follow_until.tv_sec;
+        if (following && wait_ms > 250) wait_ms = 250;
         struct timespec to = { .tv_sec = (time_t)(wait_ms / 1000), .tv_nsec = (long)(wait_ms % 1000) * 1000000L };
         int pr = ppoll(fds, (nfds_t)(5 + nk), &to, &waitmask);
         if (pr < 0) { if (errno == EINTR) continue; LOGE("poll: %s", strerror(errno)); break; }
+        if (following) follow_session();
         if (pr == 0) continue;
 
         // A device that went away polls ready for ever (an audio DSP restart re-registers the sound card): the mixer's

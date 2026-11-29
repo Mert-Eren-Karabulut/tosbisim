@@ -116,4 +116,35 @@ class AutoProfileTest {
         val (plain, _) = build(listOf(stockPaths), card = sagit - sagit.filter { "Digital Volume" in it }.toSet())
         assertFalse(plain!!.json.has("call_controls"))
     }
+
+    // A Nokia 3.2's stock files (sdm429, 27 Nov 2026): the first session's route plays MultiMedia2, the second's MultiMedia9
+    private val nokiaPaths = """<mixer><path name="incall_music_uplink">
+        <ctl name="Incall_Music Audio Mixer MultiMedia2" value="1" /></path>
+        <path name="incall_music_uplink2"><ctl name="Incall_Music_2 Audio Mixer MultiMedia9" value="1" /></path></mixer>"""
+
+    @Test fun theSecondSessionsRoutePlaysTheInjectPcmsFrontEnd() {
+        val routes = { p: Profile? -> p!!.json.getJSONObject("inject").getJSONObject("route_by_session") }
+        val j = build(listOf(nokiaPaths), pcmIds = listOf(1)).first!!.json
+        assertEquals(1, j.getJSONObject("inject").getInt("pcm"))
+        assertEquals("Incall_Music Audio Mixer MultiMedia2", routes(build(listOf(nokiaPaths), pcmIds = listOf(1)).first).getString("1"))
+        assertEquals("Incall_Music_2 Audio Mixer MultiMedia2", routes(build(listOf(nokiaPaths), pcmIds = listOf(1)).first).getString("2"))
+        assertFalse(j.has("route_from"))
+        // A card without that route keeps the vendor's own (as before)
+        assertEquals("Incall_Music_2 Audio Mixer MultiMedia9",
+            routes(build(listOf(nokiaPaths), pcmIds = listOf(1), card = sagit - "Incall_Music_2 Audio Mixer MultiMedia2").first).getString("2"))
+    }
+
+    @Test fun theVoiceSessionsPcmsGoToTheDaemonWhenBothAreThere() {
+        val both = sagitPcms + ("VoiceMMode2" to 19)
+        val p = build(listOf(stockPaths), pcms = both).first!!
+        assertEquals(2, p.json.getJSONObject("voice_pcm_by_session").getInt("1"))
+        assertEquals(19, p.json.getJSONObject("voice_pcm_by_session").getInt("2"))
+        assertTrue(p.daemonSetLines().containsAll(listOf("SET voice.pcm.1 2", "SET voice.pcm.2 19")))
+        // One alone says nothing about which session a call runs on: the slot's stands, the daemon is told "not known"
+        val one = build(listOf(stockPaths)).first!!
+        assertFalse(one.json.has("voice_pcm_by_session"))
+        assertTrue(one.daemonSetLines().containsAll(listOf("SET voice.pcm.1 -1", "SET voice.pcm.2 -1")))
+        // An older kernel's names (a Galaxy S5): not known either
+        assertNull(voicePcms(mapOf("CS-Voice" to 2, "Voice2" to 22, "VoLTE" to 14)))
+    }
 }
