@@ -1,0 +1,239 @@
+1	ABOX Sampling Rate Mixer	int	1	0..192000
+2	ABOX Sampling Rate Out1	int	1	0..384000
+3	ABOX Sampling Rate Out2	int	1	0..384000
+4	ABOX Sampling Rate Recp	int	1	0..192000
+5	ABOX Sampling Rate Inmux0	int	1	0..192000
+6	ABOX Sampling Rate Inmux1	int	1	0..192000
+7	ABOX Sampling Rate Inmux2	int	1	0..192000
+8	ABOX Sampling Rate Inmux3	int	1	0..192000
+9	ABOX Sampling Rate Inmux4	int	1	0..192000
+10	ABOX Sampling Rate Mixer Auto	bool	1	
+11	ABOX Sampling Rate Out1 Auto	bool	1	
+12	ABOX Sampling Rate Out2 Auto	bool	1	
+13	ABOX Sampling Rate Recp Auto	bool	1	
+14	ABOX Sampling Rate Inmux0 Auto	bool	1	
+15	ABOX Sampling Rate Inmux1 Auto	bool	1	
+16	ABOX Sampling Rate Inmux2 Auto	bool	1	
+17	ABOX Sampling Rate Inmux3 Auto	bool	1	
+18	ABOX Sampling Rate Inmux4 Auto	bool	1	
+19	ABOX Synchronize RDMA0	int	1	0..7
+20	ABOX Synchronize RDMA1	int	1	0..7
+21	ABOX Synchronize RDMA2	int	1	0..7
+22	ABOX Synchronize RDMA3	int	1	0..7
+23	ABOX Synchronize RDMA4	int	1	0..7
+24	ABOX Synchronize RDMA5	int	1	0..7
+25	ABOX Synchronize RDMA6	int	1	0..7
+26	ABOX Synchronize RDMA7	int	1	0..7
+27	ABOX Echo Cancellation	int	1	0..2
+28	ABOX VI Sensing	int	1	0..2
+29	ABOX Audio Mode	enum	1	NORMAL|RINGTONE|IN_CALL|IN_COMMUNICATION|IN_VIDEOCALL
+30	ABOX Sound Type	enum	1	VOICE|SPEAKER|HEADSET|BTVOICE|USB|CALLFWD|DEFAULT
+31	ABOX BT SCO SPK Enable	bool	1	
+32	ABOX BT SCO MIC Enable	bool	1	
+33	MIC1 Boost Volume	int	1	0..3
+34	MIC2 Boost Volume	int	1	0..3
+35	MIC3 Boost Volume	int	1	0..3
+36	Headphone Volume	int	1	0..7
+37	Earphone Volume	int	1	0..15
+38	ADC Left Gain	int	1	0..151
+39	ADC Right Gain	int	1	0..151
+40	ADC Center Gain	int	1	0..151
+41	DAC Gain	int	2	0..234
+42	HP Analog Volume AVCBypass	int	2	0..63
+43	MonoMix Mode	enum	1	Disable|R|L|LR-Invert|(L+R)/2|L+R
+44	DAC Soft Mute	int	1	0..100
+45	AVC Bypass Mode	int	1	0..100
+46	AVC Mute Enable	int	1	0..100
+47	OVP Tuning Value	int	1	0..100
+48	Detect Threshold	int	1	0..100
+49	MCB2 Chop Mode	int	1	0..100
+50	HP Analog Volume	int	1	0..100
+51	DMIC1 Volume	enum	1	0|1|2|3|4|5|6|7
+52	DMIC2 Volume	enum	1	0|1|2|3|4|5|6|7
+53	In Mute HP Current	enum	1	0|1|2|3|4|5|6|7
+54	Out Mute HP Current	enum	1	0|1|2|3|4|5|6|7
+55	Power Up(1:Up_0:Down)	bool	1	
+56	Force AMP Power Down	bool	1	
+57	External Clock System	enum	1	Reserved|Reserved|Reserved|Ext_19.2MHz|Ext_24.576MHz|Reserved|Reserved|Reserved
+58	I2S/PCM Clock mode(1:M_2:S)	bool	1	
+59	I2S input format(I2S_LJ_RJ)	enum	1	I2S|LJ|Reserved|Reserved|RJ_16|RJ_18|RJ_20|RJ_24
+60	First-channel pol I2S(1:H_0:L)	bool	1	
+61	Data written SCK edge(1:R_0:F)	bool	1	
+62	Input audio mode	enum	1	I2S mode|PCM short|PCM long|Reserved
+63	Data inversion(1:R_0:L)	bool	1	
+64	Decoding select(1:A_0:u)	bool	1	
+65	Companding PCM data(1:C_2:L)	bool	1	
+66	PCM sample freq(1:16kHz_0:8kHz)	bool	1	
+67	PCM stero/mono sel(1:S_0:M)	bool	1	
+68	PCM data length(1:16_0:8)	bool	1	
+69	SR converted bypass(1:bypass_0:normal)	bool	1	
+70	Number of slots per sampling period(PCM)	enum	1	Slot_1|Slot_2|Slot_3|Slot_4|Slot_5|Slot_6|Slot_7|Slot_8|Slot_9|Slot_10|Slot_11|Slot_12|Slot_13|Slot_14|Slot_15|Slot_16
+71	Position of the first sample at 8,16kHz	enum	1	Slot_1|Slot_2|Slot_3|Slot_4|Slot_5|Slot_6|Slot_7|Slot_8|Slot_9|Slot_10|Slot_11|Slot_12|Slot_13|Slot_14|Slot_15|Slot_16
+72	Position of the second sample at 16kHz	enum	1	Slot_1|Slot_2|Slot_3|Slot_4|Slot_5|Slot_6|Slot_7|Slot_8|Slot_9|Slot_10|Slot_11|Slot_12|Slot_13|Slot_14|Slot_15|Slot_16
+73	Port In/Out port config	enum	1	IN_Port|Reserved|OUT_Port|Reserved
+74	Port Output Format	enum	1	I2S_32|I2S_64|PCM_Short_128fs|Reserved
+75	Port Output Source	enum	1	Disable|Format_C|Mixer_out|After_DSP|Reserved|Reserved|Reserved|Reserved
+76	Speaker Volume	int	1	0..167
+77	Volume slope	enum	1	Off|Slow(about 1sec)|Medium(about 0.5sec)|Fast(about 0.1sec)
+78	Mute slope	enum	1	Off|Slow(about 200ms)|Medium(about 50ms)|Fast(about 10ms)
+79	Speaker Mute Switch(1:muted_0:un)	bool	1	
+80	Speaker Mode	enum	1	Off|Mono|Reserved|Reserved|Stereo|Reserved|Reserved|Reserved
+81	Speaker EQ(1:en_0:dis)	bool	1	
+82	Speaker Bass(1:en_0:dis)	bool	1	
+83	Speaker Comp/Limiter(1:en_0:dis)	bool	1	
+84	LR_DATA_SW(1:swap_0:normal)	bool	1	
+85	Mono Mix(1:en_0:dis)	bool	1	
+86	Input gain	enum	1	Gain_0dB|Gain_M6dB|Gain_M12dB|Gain_MInf
+87	Input gain for right channel	enum	1	Gain_0dB|Gain_M6dB|Gain_M12dB|Gain_MInf
+88	Speaker HYSFB	enum	1	f_625kHz|f_414kHz|f_297kHz|f_226kHz
+89	Speaker BDELAY	bytes	1	
+90	Bass Boost SPK Coeff	bytes	7	
+91	DRC SPK Coeff	bytes	4	
+92	EQ Mode	enum	1	User Defined|Classic |Rock_Pop|Jazz|RnB|Dance|Speech|Parametric
+93	EQ Band1 Bypass Switch	bool	1	
+94	EQ Band2 Bypass Switch	bool	1	
+95	EQ Band3 Bypass Switch	bool	1	
+96	EQ Band4 Bypass Switch	bool	1	
+97	EQ Band5 Bypass Switch	bool	1	
+98	5 band equalizer(EqGraphic 1_5)	bytes	5	
+99	SPK modulator sync(1:1/8_0:1/4)	bool	1	
+100	Edge displacement(1:dis_0:en)	bool	1	
+101	PWM LR delay	enum	1	Delay_00|Delay_01|Delay_10|Delay_11
+102	SRC random jitter(1:dis_0:add)	bool	1	
+103	OCP spk output state(1:dis_0:en)	bool	1	
+104	OCP mode(1:SD_0:AR)	bool	1	
+105	OTP MODE	enum	1	Disable|I_L1_S_L2|R_L1_S_L2|S_L1_S_L2
+106	SlopeCTRL	bytes	1	
+107	Test mode(Test 1~3_ATEST 1~2)	bytes	5	
+108	EQ Ctrl Band1	bytes	15	
+109	EQ Ctrl Band2	bytes	15	
+110	EQ Ctrl Band3	bytes	15	
+111	EQ Ctrl Band4	bytes	15	
+112	EQ Ctrl Band5	bytes	15	
+113	PLL Setting	bytes	5	
+114	PLL enable(1:en_0:dis)	bool	1	
+115	Attack level control	enum	1	BST_ON|LVL_0.0625FS|LVL_0.125FS|LVL_0.1875FS|LVL_0.25FS|LVL_0.3125FS|LVL_0.375FS|LVL_0.4375FS|LVL_0.5FS|LVL_0.5625FS|LVL_0.625FS|LVL_0.6875FS|LVL_0.75FS|LVL_0.8125FS|LVL_0.875FS|BST_OFF
+116	Release time control	enum	1	Time_0ms|Time_20ms|Time_40ms|Time_60ms|Time_80ms|Time_100ms|Time_120ms|Time_140ms|Time_160ms|Time_180ms|Time_200ms|Time_220ms|Time_240ms|Time_260ms|Time_280ms|Time_300ms
+117	Filtered VDD gain control	enum	1	VDD_2.4V|VDD_2.45V|VDD_2.5V|VDD_2.55V|VDD_2.6V|VDD_2.65V|VDD_2.7V|VDD_2.75V|VDD_2.8V|VDD_2.85V|VDD_2.9V|VDD_2.95V|VDD_3.0V|VDD_3.05V|VDD_3.1V|VDD_3.15V
+118	Fast charge(1:dis_0:en)	bool	1	
+119	Trimming of switching frequency	enum	1	f_1.4MHz|f_1.6MHz|f_1.8MHz|f_2.0MHz|f_2.2MHz|f_2.4MHz|f_2.6MHz|f_2.8MHz
+120	Trimming of ramp compensation	enum	1	RMP_0.49A/us|RMP_0.98A/us|RMP_1.47A/us|RMP_1.96A/us|RMP_2.45A/us|RMP_2.94A/us|RMP_3.43A/us|RMP_3.92A/us
+121	Trimming of over current limit	enum	1	I_1.93A|I_2.08A|I_2.21A|I_2.37A|I_2.51A|I_2.67A|I_2.81A|I_2.97A
+122	Trimming of loop compensation	enum	1	PI_50pF_1.5Mohm|PI_50pF_1.0Mohm|PI_50pF_0.75Mohm|PI_50pF_0.25Mohm|PI_80pF_1.5Mohm|PI_80pF_1.0Mohm|PI_80pF_0.75Mohm|PI_80pF_0.25Mohm|Type2_50pF_1.5Mohm|Type2_50pF_1.0Mohm|Type2_50pF_0.75Mohm|Type2_50pF_0.25Mohm|Type2_80pF_1.5Mohm|Type2_80pF_1.0Mohm|Type2_80pF_0.75Mohm|Type2_80pF_0.25Mohm
+123	Trimming of loop comp I gain	enum	1	IG_15pF|IG_30pF|IG_65pF|IG_80pF
+124	Trimming of loop comp P gain	enum	1	PG_1.5Mohm|PG_1.0Mohm|PG_0.75Mohm|PG_0.25Mohm
+125	Trimming of driver deadtime	enum	1	Time_11.65ns|Time_9ns|Time_6ns|Time_5ns|Time_2.4ns|Time_2.25ns|Time_2.1ns|Time_2.0ns|Time_0.85ns|Time_0.85ns|Time_0.85ns|Time_0.85ns|Time_0.75ns|Time_0.75ns|Time_0.75ns|Time_0.75ns
+126	Trimming of switching slew	enum	1	Time_8.5ns|Time_5.0ns|Time_3.5ns|Time_2.5ns
+127	Trimming of reference voltage	enum	1	REF_1.24V|REF_1.23V|REF_1.22V|REF_1.21V|REF_1.20V|REF_1.19V|REF_1.18V|REF_1.17V
+128	Trimming of boost voltage	enum	1	BST_5.5V|BST_5.6V|BST_5.7V|BST_5.8V|BST_5.9V|BST_6.0V|BST_6.1V|BST_6.2V
+129	Trimming of minimum on-time	enum	1	Time_56ns|Time_59ns|Time_62ns|Time_65ns
+130	PLL Lock Skip Mode(1:dis_0:en)	bool	1	
+131	PLL Power Down(1:PD_0:oper)	bool	1	
+132	MCLK Sel(1:Ext Clk_0:PLL Clk)	bool	1	
+133	PLL Ref Clk1(1:Int OSC_0:Ext Clk)	bool	1	
+134	PLL Ref Clk2(1:SCK_0:PLL_REF_Clk1)	bool	1	
+135	DAC Down Conver(1:C_0:N)	bool	1	
+136	SDO Pad Output Ctrl(1:L_0:H)	bool	1	
+137	Master Mode Enable(1:M_0:S)	bool	1	
+138	Monitoring at SDO(1:OSC_0:PLL)	bool	1	
+139	Test clk out en(1:Clk out_0:N)	bool	1	
+140	PLL SDM PD(1:off_0:on)	bool	1	
+141	Clk monitor time(1:4u_0:2u)	bool	1	
+142	SDO output(1:H_0:N)	bool	1	
+143	SDO output only(1:O_0:N)	bool	1	
+144	Clk Monitor(1:Not_0:Mon)	bool	1	
+145	OSC PD(1:PD_0:N)	bool	1	
+146	Top Manager Output Format	enum	1	RJ|LJ|I2S|SPI|PCM short|PCM long|Reserved|Reserved
+147	Top Manager SCK rate	enum	1	fs_64|fs_64|fs_32|fs_32
+148	Top Manager LRCK Pol(1:H_0:L)	bool	1	
+149	DMIC Switch	bool	1	
+150	ABOX SPUSM	enum	1	RESERVED|RESERVED|RESERVED|RESERVED|RESERVED|RESERVED|RESERVED|RESERVED|UAIF0|UAIF1|UAIF2|UAIF3|UAIF4|RESERVED|RESERVED|SPEEDY
+151	ABOX SIFSM	enum	1	SPUS IN0|SPUS IN1|SPUS IN2|SPUS IN3|SPUS IN4|SPUS IN5|SPUS IN6|SPUS IN7
+152	ABOX SPUS IN0	enum	1	RDMA|SIFSM
+153	ABOX SPUS IN1	enum	1	RDMA|SIFSM
+154	ABOX SPUS IN2	enum	1	RDMA|SIFSM
+155	ABOX SPUS IN3	enum	1	RDMA|SIFSM
+156	ABOX SPUS IN4	enum	1	RDMA|SIFSM
+157	ABOX SPUS IN5	enum	1	RDMA|SIFSM
+158	ABOX SPUS IN6	enum	1	RDMA|SIFSM
+159	ABOX SPUS IN7	enum	1	RDMA|SIFSM
+160	ABOX SPUS ASRC0	enum	1	Off|On
+161	ABOX SPUS ASRC1	enum	1	Off|On
+162	ABOX SPUS ASRC2	enum	1	Off|On
+163	ABOX SPUS ASRC3	enum	1	Off|On
+164	ABOX SPUS ASRC4	enum	1	Off|On
+165	ABOX SPUS ASRC5	enum	1	Off|On
+166	ABOX SPUS ASRC6	enum	1	Off|On
+167	ABOX SPUS ASRC7	enum	1	Off|On
+168	ABOX SPUS OUT0	enum	1	SIFS1|SIFS0|SIFS2
+169	ABOX SPUS OUT1	enum	1	SIFS1|SIFS0|SIFS2
+170	ABOX SPUS OUT2	enum	1	SIFS1|SIFS0|SIFS2
+171	ABOX SPUS OUT3	enum	1	SIFS1|SIFS0|SIFS2
+172	ABOX SPUS OUT4	enum	1	SIFS1|SIFS0|SIFS2
+173	ABOX SPUS OUT5	enum	1	SIFS1|SIFS0|SIFS2
+174	ABOX SPUS OUT6	enum	1	SIFS1|SIFS0|SIFS2
+175	ABOX SPUS OUT7	enum	1	SIFS1|SIFS0|SIFS2
+176	ABOX SIFS1	enum	1	SPUS OUT0|SPUS OUT1|SPUS OUT2|SPUS OUT3|SPUS OUT4|SPUS OUT5|SPUS OUT6|SPUS OUT7
+177	ABOX SIFS2	enum	1	SPUS OUT0|SPUS OUT1|SPUS OUT2|SPUS OUT3|SPUS OUT4|SPUS OUT5|SPUS OUT6|SPUS OUT7
+178	ABOX UAIF SPK0	enum	1	RESERVED|SIFS0|SIFS1|SIFS2|RESERVED|RESERVED|RESERVED|RESERVED|RESERVED|RESERVED|RESERVED|RESERVED|SIFMS
+179	ABOX UAIF SPK1	enum	1	RESERVED|SIFS0|SIFS1|SIFS2|RESERVED|RESERVED|RESERVED|RESERVED|RESERVED|RESERVED|RESERVED|RESERVED|SIFMS
+180	ABOX UAIF SPK2	enum	1	RESERVED|SIFS0|SIFS1|SIFS2|RESERVED|RESERVED|RESERVED|RESERVED|RESERVED|RESERVED|RESERVED|RESERVED|SIFMS
+181	ABOX UAIF SPK3	enum	1	RESERVED|SIFS0|SIFS1|SIFS2|RESERVED|RESERVED|RESERVED|RESERVED|RESERVED|RESERVED|RESERVED|RESERVED|SIFMS
+182	ABOX UAIF SPK4	enum	1	RESERVED|SIFS0|SIFS1|SIFS2|RESERVED|RESERVED|RESERVED|RESERVED|RESERVED|RESERVED|RESERVED|RESERVED|SIFMS
+183	ABOX DSIF SPK	enum	1	RESERVED|RESERVED|SIFS1|SIFS2
+184	ABOX RSRC0	enum	1	RESERVED|SIFS0|SIFS1|SIFS2|RESERVED|RESERVED|RESERVED|RESERVED|NSRC0|NSRC1|NSRC2|NSRC3
+185	ABOX RSRC1	enum	1	RESERVED|SIFS0|SIFS1|SIFS2|RESERVED|RESERVED|RESERVED|RESERVED|NSRC0|NSRC1|NSRC2|NSRC3
+186	ABOX NSRC0	enum	1	RESERVED|SIFS0|SIFS1|SIFS2|RESERVED|RESERVED|RESERVED|RESERVED|UAIF0|UAIF1|UAIF2|UAIF3|UAIF4|RESERVED|RESERVED|SPEEDY
+187	ABOX NSRC1	enum	1	RESERVED|SIFS0|SIFS1|SIFS2|RESERVED|RESERVED|RESERVED|RESERVED|UAIF0|UAIF1|UAIF2|UAIF3|UAIF4|RESERVED|RESERVED|SPEEDY
+188	ABOX NSRC2	enum	1	RESERVED|SIFS0|SIFS1|SIFS2|RESERVED|RESERVED|RESERVED|RESERVED|UAIF0|UAIF1|UAIF2|UAIF3|UAIF4|RESERVED|RESERVED|SPEEDY
+189	ABOX NSRC3	enum	1	RESERVED|SIFS0|SIFS1|SIFS2|RESERVED|RESERVED|RESERVED|RESERVED|UAIF0|UAIF1|UAIF2|UAIF3|UAIF4|RESERVED|RESERVED|SPEEDY
+190	ABOX RECP PIFS0	bool	1	
+191	ABOX RECP PIFS1	bool	1	
+192	ABOX SPUM ASRC0	enum	1	Off|On
+193	ABOX SPUM ASRC1	enum	1	Off|On
+194	ABOX SPUM ASRC2	enum	1	Off|On
+195	ABOX SPUM ASRC3	enum	1	Off|On
+196	ABOX SIFM0	enum	1	WDMA|SIFMS
+197	ABOX SIFM1	enum	1	WDMA|SIFMS
+198	ABOX SIFM2	enum	1	WDMA|SIFMS
+199	ABOX SIFM3	enum	1	WDMA|SIFMS
+200	ABOX SIFMS	enum	1	RESERVED|SIFM0|SIFM1|SIFM2|SIFM3
+201	HP HP On	bool	1	
+202	EP EP On	bool	1	
+203	MIC1 MIC1 On	bool	1	
+204	MIC2 MIC2 On	bool	1	
+205	MIC3 MIC3 On	bool	1	
+206	LINEIN LINEIN On	bool	1	
+207	DMIC1 DMIC1 On	bool	1	
+208	DMIC2 DMIC2 On	bool	1	
+209	FM Link	enum	1	None|FM On
+210	ADCL Mixer MIC1L Switch	bool	1	
+211	ADCL Mixer MIC2L Switch	bool	1	
+212	ADCL Mixer MIC3L Switch	bool	1	
+213	ADCL Mixer LINELL Switch	bool	1	
+214	ADCL Mixer LINERL Switch	bool	1	
+215	ADCC Mixer MIC1C Switch	bool	1	
+216	ADCC Mixer MIC2C Switch	bool	1	
+217	ADCC Mixer MIC3C Switch	bool	1	
+218	ADCC Mixer LINELC Switch	bool	1	
+219	ADCC Mixer LINERC Switch	bool	1	
+220	ADCR Mixer MIC1R Switch	bool	1	
+221	ADCR Mixer MIC2R Switch	bool	1	
+222	ADCR Mixer MIC3R Switch	bool	1	
+223	ADCR Mixer LINELR Switch	bool	1	
+224	ADCR Mixer LINERR Switch	bool	1	
+225	DMICL Mux1	enum	1	AMICL DMIC1L|AMICR DMIC1L|AMICC DMIC1L|Zero DMIC1L|DMIC1L DMIC1L|DMIC1R DMIC1L|DMIC2L DMIC1L|DMIC2R DMIC1L
+226	DMICR Mux1	enum	1	AMICR DMIC1R|AMICL DMIC1R|AMICC DMIC1R|Zero DMIC1R|DMIC1L DMIC1R|DMIC1R DMIC1R|DMIC2L DMIC1R|DMIC2R DMIC1R
+227	ABOX Forte Media FM Mode	int	1	0..4
+228	ABOX Forte Media AP Call type	int	1	0..85
+229	ABOX Forte Media AP Call BW	int	1	0..2147483647
+230	ABOX Forte Media Bargein type	int	1	0..12
+231	ABOX Forte Media Energyinfo	int	1	0..2147483647
+232	ABOX Forte Media Conference	int	1	0..2
+233	ABOX ERAP info DSM On	int	1	0..1
+234	ABOX ERAP info Bypass On	int	1	0..1
+235	ABOX ERAP info Mute Primary	int	1	0..1
+236	ABOX ERAP info FM Radio On	int	1	0..1
+237	ABOX ERAP info USB On	int	1	0..1
+238	ABOX PCM ext APCALL	int	1	0..1
+239	ABOX PCM ext VPCMIN ON	int	1	0..1

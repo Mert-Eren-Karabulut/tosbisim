@@ -53,6 +53,14 @@ data class Profile(val id: String, val json: JSONObject, val source: String = "m
         return l + silenceLines()
     }
 
+    /**
+     * What the phone's own audio service is told as a call's audio starts ("enter") and ends ("leave"), as
+     * AudioManager parameters ("key=value"); null where the profile has none. Samsung's Exynos phones: the switch to
+     * their call-forwarding route, so the service itself stops applying its handset route over the one we hold.
+     */
+    fun halParams(enter: Boolean): String? =
+        json.optJSONObject("hal_params")?.optString(if (enter) "enter" else "leave")?.takeIf { it.isNotEmpty() }
+
     /** Every mixer control this profile drives ("Voc Rec Config" is optional: older kernels lack it, the daemon skips it). */
     fun controlNames(): List<String> {
         val routes = json.optJSONObject("inject")?.optJSONObject("route_by_session")
@@ -266,6 +274,16 @@ object AutoProfile {
             why = said
             Log.i(TAG, "auto profile: $said")
             return@runCatching samsung
+        }
+        // Samsung's newer Exynos audio (ABOX): its own call-forwarding route, from the phone's own mixer file (the
+        // plain "mixer_paths.xml" first: a firmware can carry other boards' beside it)
+        val mixerFiles = files.sortedBy { it.name != "mixer_paths.xml" }
+        val (abox, saidAbox) = SamsungAboxAutoProfile.build(Build.DEVICE, ask, VendorAudio.mixers(mixerFiles), AsoundPcm::byName,
+            VendorAudio.outputVolumes(VendorAudio.mixers(mixerFiles)))
+        if (saidAbox.isNotEmpty()) {
+            why = saidAbox
+            Log.i(TAG, "auto profile: $saidAbox")
+            return@runCatching abox
         }
         val (p, found) = qcom(Build.DEVICE, VendorAudio.mixers(files), VendorAudio.incallMusicPcmIds(files), has, AsoundPcm::byName, AsoundPcm::playbackByName)
         why = found

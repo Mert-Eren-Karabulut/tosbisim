@@ -38,8 +38,8 @@ android {
         applicationId = "dev.simrelay.host"
         minSdk = 30
         targetSdk = 33   // TODO(M6): 34+ needs foregroundServiceType declarations
-        versionCode = 83
-        versionName = "0.12.47"
+        versionCode = 84
+        versionName = "0.12.48"
     }
     sourceSets["main"].apply {
         // Device profiles (repo-root profiles/) ship as assets, e.g. assets/qcom/sm8250-samsung-r8q.json
@@ -83,7 +83,7 @@ val ordinaryPermissions = setOf(
     "ACCESS_NETWORK_STATE", "ACCESS_NOTIFICATION_POLICY", "ACCESS_WIFI_STATE", "BLUETOOTH_ADVERTISE", "BLUETOOTH_CONNECT",
     "CALL_PHONE", "CHANGE_WIFI_STATE", "FOREGROUND_SERVICE", "INTERNET", "POST_NOTIFICATIONS", "READ_PHONE_STATE",
     "READ_SMS", "RECEIVE_BOOT_COMPLETED", "RECEIVE_MMS", "RECEIVE_SMS", "RECEIVE_WAP_PUSH", "SEND_SMS", "WAKE_LOCK",
-    "WRITE_SETTINGS", "BLUETOOTH", "BLUETOOTH_ADMIN",
+    "WRITE_SETTINGS", "BLUETOOTH", "BLUETOOTH_ADMIN", "MODIFY_AUDIO_SETTINGS",
 ).map { "android.permission.$it" }.toSet()
 tasks.matching { it.name.startsWith("process") && it.name.endsWith("MainManifest") }.configureEach {
     doLast {

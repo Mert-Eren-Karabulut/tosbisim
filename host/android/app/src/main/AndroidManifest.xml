@@ -21,6 +21,8 @@
     <!-- Dual SIM: per-SIM status (ICCID, switched-off SIMs) and settings (data roaming, data SIM, SIM on/off) -->
     <uses-permission android:name="android.permission.READ_PRIVILEGED_PHONE_STATE" />
     <uses-permission android:name="android.permission.MODIFY_PHONE_STATE" />
+    <!-- AudioManager.setParameters: the word to a Samsung phone's audio service that a call is forwarded (SamsungAboxAutoProfile) -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- Box mode: settings (AOD, wake gestures, scans, location); WRITE_SETTINGS is an app-op the module allows -->
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
     <uses-permission android:name="android.permission.WRITE_SETTINGS" />

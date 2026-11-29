@@ -75,7 +75,16 @@ object Daemon {
         if (activeSession == session) return@execute
         activeSession = session
         CallAudioCheck.begin(when { HotspotPause.paused -> "paused"; ::appCtx.isInitialized && Hotspot.isOn(appCtx) -> "on"; else -> "off" })
+        halParam(true)
         request("CALL_START $session")
+    }
+
+    /** The profile's word to the phone's own audio service at a call's start and end ([Profile.halParams]). */
+    private fun halParam(enter: Boolean) {
+        val kv = profile?.halParams(enter) ?: return
+        if (!::appCtx.isInitialized) return
+        runCatching { appCtx.getSystemService(android.media.AudioManager::class.java).setParameters(kv) }
+            .onSuccess { Log.i(TAG, "audio service told: $kv") }.onFailure { Log.w(TAG, "audio service not told $kv: $it") }
     }
 
     /** No active call any more. Idempotent. */
@@ -90,11 +99,12 @@ object Daemon {
             reply?.let { sessionFollowed(it) }
             checkCallAudio(reply, seconds)
             request("CALL_END")
+            halParam(false)
             // After the call's routes are given back: the look at the Bluetooth stack is a root command (three seconds at
             // most), and this executor is what the next call's start waits on
             val look = if (VoiceGate.fullVoice && CallAudioCheck.bridge().sessions > 0) LinkRadio.look() else null
             reply?.let { runCatching { CallAudioCheck.check(it, seconds, look) }.onFailure { e -> Log.w(TAG, "call audio check: $e") } }
-        } else request("CALL_END")
+        } else { request("CALL_END"); halParam(false) }
     }
 
     @Volatile private var connectedSince = 0L
