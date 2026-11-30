@@ -78,6 +78,7 @@ class SamsungAboxAutoProfileTest {
         assertEquals(0, c.getInt("EP EP On")); assertEquals(0, c.getInt("HP HP On"))
         assertEquals("g_call_forwarding_enable=true", p.halParams(true))
         assertEquals("g_call_forwarding_enable=false", p.halParams(false))
+        assertTrue(p.callVolumeMax)                                          // the recorded downlink passes the phone's call volume
         assertTrue(p.daemonSetLines().containsAll(listOf("SET capture.pcm 9", "SET inject.pcm 3", "SET call ABOX Sound Type=5", "SET mute.tx -", "SET mute.rx -")))
         assertTrue(why, why.startsWith("Samsung ABOX call forwarding: WDMA1 (pcm 9) <- downlink, RDMA3 (pcm 3) -> uplink"))
     }

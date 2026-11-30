@@ -61,6 +61,9 @@ data class Profile(val id: String, val json: JSONObject, val source: String = "m
     fun halParams(enter: Boolean): String? =
         json.optJSONObject("hal_params")?.optString(if (enter) "enter" else "leave")?.takeIf { it.isNotEmpty() }
 
+    /** The phone's call volume is put at its top for a relayed call (and back after): where the recorded downlink has passed it. */
+    val callVolumeMax: Boolean get() = json.optString("call_volume") == "max"
+
     /** Every mixer control this profile drives ("Voc Rec Config" is optional: older kernels lack it, the daemon skips it). */
     fun controlNames(): List<String> {
         val routes = json.optJSONObject("inject")?.optJSONObject("route_by_session")

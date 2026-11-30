@@ -17,6 +17,19 @@ import java.util.concurrent.TimeUnit
  * iPhone app and the support page). Full voice still needs the in-app call test on every phone.
  */
 object Compat {
+    /**
+     * The SHA-256 of the certificate this app is signed with (lower-case hex; "" when Android won't say). Sent with
+     * every report: the host's source is public and anyone may build it, and a build of someone else's making that
+     * still reports here must not be read as ours, nor its call test count for a phone (a Nokia 3.2 host installed an
+     * update named "0.12.47-mirrorsim7" that no release of ours ever was, 30 Nov 2026).
+     */
+    fun signer(ctx: android.content.Context): String = signerOnce ?: runCatching {
+        val info = ctx.packageManager.getPackageInfo(ctx.packageName, android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES)
+        val cert = info.signingInfo?.apkContentsSigners?.firstOrNull()?.toByteArray() ?: return@runCatching ""
+        java.security.MessageDigest.getInstance("SHA-256").digest(cert).joinToString("") { "%02x".format(it) }
+    }.getOrDefault("").also { signerOnce = it }
+    @Volatile private var signerOnce: String? = null
+
     private const val TAG = "SimRelayHost"
 
     enum class Tier { VERIFIED, EXPECTED, EXPERIMENTAL, NOT_YET, UNKNOWN, UNSUPPORTED }

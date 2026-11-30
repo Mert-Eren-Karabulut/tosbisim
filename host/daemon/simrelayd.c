@@ -974,6 +974,20 @@ static int parse_uid(const char *s, uid_t *out) {
     return 0;
 }
 
+/* Opens the mixer of the given card, else of the first card that has one. 0 when [g_ctl] is open. */
+static int mixer_open(int card_given) {
+    char path[64];
+    for (int c = card_given ? g_card : 0; c < (card_given ? g_card + 1 : 8) && g_ctl < 0; c++) {
+        snprintf(path, sizeof(path), "/dev/snd/controlC%d", c);
+        g_ctl = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+        if (g_ctl >= 0) g_card = c;
+    }
+    if (g_ctl < 0) return -1;
+    int on = 1;
+    if (ioctl(g_ctl, SNDRV_CTL_IOCTL_SUBSCRIBE_EVENTS, &on) < 0) LOGW("event subscribe failed: %s", strerror(errno));
+    return 0;
+}
+
 int main(int argc, char **argv) {
     int card_given = 0;
     for (int i = 1; i < argc; i++) {
@@ -987,18 +1001,8 @@ int main(int argc, char **argv) {
     }
 
     // The mixer: the given card, else the first one that opens. Without any, keep running (box mode, charge limit,
-    // network block need the daemon too); call audio is simply unavailable.
-    char path[64];
-    for (int c = card_given ? g_card : 0; c < (card_given ? g_card + 1 : 8) && g_ctl < 0; c++) {
-        snprintf(path, sizeof(path), "/dev/snd/controlC%d", c);
-        g_ctl = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
-        if (g_ctl >= 0) g_card = c;
-    }
-    if (g_ctl < 0) LOGE("no sound card mixer (%s): running without call audio", strerror(errno));
-    else {
-        int on = 1;
-        if (ioctl(g_ctl, SNDRV_CTL_IOCTL_SUBSCRIBE_EVENTS, &on) < 0) LOGW("event subscribe failed: %s", strerror(errno));
-    }
+    // network block need the daemon too); call audio is unavailable until a card is there (the loop looks again).
+    if (mixer_open(card_given) < 0) LOGE("no sound card mixer yet (%s): running without call audio, looking again", strerror(errno));
 
     struct sockaddr_un a;
     socklen_t alen = abstract_addr(&a);
@@ -1040,7 +1044,25 @@ int main(int argc, char **argv) {
     struct timespec now, heartbeat;
     clock_gettime(CLOCK_MONOTONIC, &heartbeat);
     heartbeat.tv_sec += 600;
+    struct timespec started, card_look;
+    clock_gettime(CLOCK_MONOTONIC, &started);
+    card_look = started;
     while (!g_stop) {
+        // No sound card when we started: on some phones it registers after the boot scripts have run, and a daemon
+        // that looked once ran without call audio until the next reboot, its phone in Basic mode with every control
+        // "missing" (a Redmi K20 on Android 11, 30 Nov 2026). Every 3 s for the first two minutes, then every 30 s;
+        // once it is there the app is told as at a start, and builds its profile.
+        if (g_ctl < 0) {
+            struct timespec t;
+            clock_gettime(CLOCK_MONOTONIC, &t);
+            if (t.tv_sec >= card_look.tv_sec) {
+                card_look.tv_sec = t.tv_sec + (t.tv_sec - started.tv_sec < 120 ? 3 : 30);
+                if (mixer_open(card_given) == 0) {
+                    LOGI("sound card %d is there now (%lld s after start)", g_card, (long long)(t.tv_sec - started.tv_sec));
+                    box_announce();
+                }
+            }
+        }
         struct pollfd fds[5 + BOX_MAX_KEYDEVS] = {
             { .fd = ls, .events = POLLIN }, { .fd = g_ctl, .events = POLLIN }, { .fd = conns[0].fd, .events = POLLIN },
             { .fd = uev, .events = POLLIN }, { .fd = conns[1].fd, .events = POLLIN },
@@ -1058,6 +1080,7 @@ int main(int argc, char **argv) {
         // A call whose voice session wasn't seen yet: look four times a second, for 10 s at most (follow_session)
         int following = g_call && g_follow_until.tv_sec != 0 && now.tv_sec < g_follow_until.tv_sec;
         if (following && wait_ms > 250) wait_ms = 250;
+        if (g_ctl < 0 && wait_ms > 3000) wait_ms = 3000;          // still looking for the sound card
         struct timespec to = { .tv_sec = (time_t)(wait_ms / 1000), .tv_nsec = (long)(wait_ms % 1000) * 1000000L };
         int pr = ppoll(fds, (nfds_t)(5 + nk), &to, &waitmask);
         if (pr < 0) { if (errno == EINTR) continue; LOGE("poll: %s", strerror(errno)); break; }

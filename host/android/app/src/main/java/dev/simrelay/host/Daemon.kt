@@ -76,7 +76,28 @@ object Daemon {
         activeSession = session
         CallAudioCheck.begin(when { HotspotPause.paused -> "paused"; ::appCtx.isInitialized && Hotspot.isOn(appCtx) -> "on"; else -> "off" })
         halParam(true)
+        callVolume(true)
         request("CALL_START $session")
+    }
+
+    /** The call volume from before a call whose profile wants it at the top ([Profile.callVolumeMax]); -1: not held. */
+    @Volatile private var volumeBefore = -1
+
+    private fun callVolume(enter: Boolean) {
+        if (!::appCtx.isInitialized) return
+        val am = appCtx.getSystemService(android.media.AudioManager::class.java) ?: return
+        val stream = android.media.AudioManager.STREAM_VOICE_CALL
+        runCatching {
+            if (enter && profile?.callVolumeMax == true && volumeBefore < 0) {
+                volumeBefore = am.getStreamVolume(stream)
+                am.setStreamVolume(stream, am.getStreamMaxVolume(stream), 0)
+                Log.i(TAG, "call volume $volumeBefore -> ${am.getStreamVolume(stream)} of ${am.getStreamMaxVolume(stream)} for the call (the recorded downlink passes it)")
+            } else if (!enter && volumeBefore >= 0) {
+                am.setStreamVolume(stream, volumeBefore, 0)
+                Log.i(TAG, "call volume back at $volumeBefore")
+                volumeBefore = -1
+            }
+        }.onFailure { Log.w(TAG, "call volume: $it") }
     }
 
     /** The profile's word to the phone's own audio service at a call's start and end ([Profile.halParams]). */
@@ -99,12 +120,12 @@ object Daemon {
             reply?.let { sessionFollowed(it) }
             checkCallAudio(reply, seconds)
             request("CALL_END")
-            halParam(false)
+            halParam(false); callVolume(false)
             // After the call's routes are given back: the look at the Bluetooth stack is a root command (three seconds at
             // most), and this executor is what the next call's start waits on
             val look = if (VoiceGate.fullVoice && CallAudioCheck.bridge().sessions > 0) LinkRadio.look() else null
             reply?.let { runCatching { CallAudioCheck.check(it, seconds, look) }.onFailure { e -> Log.w(TAG, "call audio check: $e") } }
-        } else { request("CALL_END"); halParam(false) }
+        } else { request("CALL_END"); halParam(false); callVolume(false) }
     }
 
     @Volatile private var connectedSince = 0L

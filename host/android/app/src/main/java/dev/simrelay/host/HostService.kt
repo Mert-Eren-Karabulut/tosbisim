@@ -68,6 +68,7 @@ class HostService : Service() {
             Log.i(TAG, "given back to its owner (${Retire.givenBackState(this)}); service stays off")
             stopSelf(); return
         }
+        Log.i(TAG, "build ${BuildConfigInfo.version(this)} signed by ${Compat.signer(this).take(16)}")
         Log.i(TAG, "host service up; silence: zen_mode=${Settings.Global.getInt(contentResolver, "zen_mode", -1)} " +
                 "(2 = total silence)")
         silence(this)
@@ -183,15 +184,26 @@ class HostService : Service() {
         Relay.smsReceived(msg)
     }
 
+    private fun smallIcon(): android.graphics.drawable.Icon = runCatching {
+        val d = getDrawable(R.drawable.ic_stat_host)!!
+        val px = (24 * resources.displayMetrics.density).toInt().coerceIn(24, 192)
+        val b = android.graphics.Bitmap.createBitmap(px, px, android.graphics.Bitmap.Config.ARGB_8888)
+        d.setBounds(0, 0, px, px); d.draw(android.graphics.Canvas(b))
+        android.graphics.drawable.Icon.createWithBitmap(b)
+    }.getOrElse { android.graphics.drawable.Icon.createWithResource(this, R.drawable.ic_stat_host) }
+
     private fun notification(): Notification {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel("host", getString(R.string.notif_channel), NotificationManager.IMPORTANCE_MIN))
         return Notification.Builder(this, "host")
             .setContentTitle(getString(R.string.app_name))
             .setContentText(getString(R.string.notif_text))
-            // Our own drawing: Android's stat_sys_phone_call is not in every maker's build, and a notification whose icon
-            // cannot be made ends the app at once, again at each start (a OnePlus 8 Pro on Android 15, 25 Nov 2026)
-            .setSmallIcon(R.drawable.ic_stat_host)
+            // As a picture, not as a resource of our package: the system's own app draws the icon, and where it cannot
+            // open our package's files it cannot make one from a resource, and a notification without an icon ends
+            // the app at once, again at each start. A OnePlus 8 Pro on KernelSU (which hides a module's files from
+            // other apps) did that with Android's stat_sys_phone_call and still did with our own drawable
+            // (25 and 30 Nov 2026): the resource was never the fault, reading it from outside was.
+            .setSmallIcon(smallIcon())
             // Tapping it opens setup and status (after the module's restart this is how people find the next step)
             .setContentIntent(android.app.PendingIntent.getActivity(this, 0, Intent(this, SetupActivity::class.java),
                 android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT))

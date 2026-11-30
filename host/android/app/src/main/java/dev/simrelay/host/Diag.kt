@@ -69,7 +69,7 @@ object Diag {
             .also { e -> if (onceFor != null) e.putString("once_$key", onceFor) }.apply()
         val body = facts(kind).put("payload", JSONObject()
             .put("event", name).put("detail", detail)
-            .put("android", Build.VERSION.RELEASE).put("root", Compat.rootKind(app).id)
+            .put("android", Build.VERSION.RELEASE).put("root", Compat.rootKind(app).id).put("signer", Compat.signer(app))
             .apply { if (withLog) put("log", recentLog(LOG_BYTES)) })
         passed?.let { body.put("passed", it) }
         File(dir(), "q-$now-${name.take(30)}.json").writeText(body.toString())
@@ -188,7 +188,8 @@ object Diag {
                 runCatching { if (Relay.started()) PairWatch.forReport(Relay.clientConnected())?.let { detail.put("pairing", it) } }
                 val body = facts("event").put("payload", JSONObject()
                     .put("event", "user_report").put("detail", detail)
-                    .put("android", Build.VERSION.RELEASE).put("root", Compat.rootKind(app).id).put("log", recentLog(LOG_BYTES)))
+                    .put("android", Build.VERSION.RELEASE).put("root", Compat.rootKind(app).id).put("signer", Compat.signer(app))
+                    .put("log", recentLog(LOG_BYTES)))
                 val code = Api.postStatus("/reports", body).first
                 report = when {
                     code in 200..299 -> Report.SENT
