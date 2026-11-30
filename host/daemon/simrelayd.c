@@ -3,7 +3,9 @@
 // The only root process of the host. v0 owns the in-call mixer state (PCM streaming comes in M5):
 //   CALL_START <session>  apply the profile's routes for that voice session (capture, injection,
 //                         host mic + earpiece device mutes), remembering each control's original value
-//   CALL_END              restore every touched control and clear both device mutes
+//   CALL_END [quiet]      restore every touched control and clear both device mutes; with "quiet" the call
+//                         controls marked as the host's own output silence stay held ("SET call.quiet")
+//   QUIET_END             give those back too: the phone's audio has left the call
 // Device-specific names come from the client (the host app reads profiles/<soc>/<model>.json and
 // sends SET lines), so nothing here is phone-specific except the Qualcomm device-mute defaults.
 //
@@ -15,7 +17,7 @@
 //
 // Protocol: newline-terminated text lines over the abstract unix socket "@simrelayd"; one client at
 // a time, which must be root or the uid given with --uid (checked with SO_PEERCRED).
-//   HELLO | STATUS | SET <key> <value> | CALL_START <session> | CALL_END   ->   OK ... / ERR ...
+//   HELLO | STATUS | SET <key> <value> | CALL_START <session> | CALL_END [quiet] | QUIET_END   ->   OK ... / ERR ...
 //   IFSTATS <iface>  -> OK rx=<bytes> tx=<bytes>   (hotspot data counter; sysfs needs root)
 //   NEIGH <iface>    -> OK <n> <mac>,<ip>;...      (hotspot devices from the kernel ARP table; Android 13
 //                                                   withholds TetheredClient details without NETWORK_SETTINGS)
@@ -74,6 +76,7 @@ typedef struct {
     struct snd_ctl_elem_value orig;   // the whole value before we touched it (every channel), restored as is
     int have_orig;
     int write_only;            // device mutes: no get handler, reads back -1, restore = unmute
+    int linger;                // the host's own output silence: held past the call's end, until QUIET_END
     int enumerated;            // ENUM controls use value.enumerated.item, not value.integer.value
     struct timespec last_write;
     struct snd_ctl_elem_info info;   // type, count and range: every write is checked against it
@@ -93,6 +96,11 @@ static int g_exit_code = 0;
 static managed_t g_perm[MAX_MANAGED];
 static int g_np = 0;
 static int g_call = 0, g_session = 0;
+// A call is over and its routes are given back, but the controls that keep the host's own outputs silent are still
+// held (g_m holds only those then): Android plays a tone of its own into the earpiece after a call has ended (four
+// seconds of "busy" when the far end was, a beep after any call), and a host that let go at the call's end was heard
+// playing it (a Poco X3 NFC, 30 Nov 2026). Ends with QUIET_END, a new call, the client going away or our exit.
+static int g_quiet = 0;
 static int g_asked = 0;               // the session CALL_START named; g_session is the one in use (see follow_session)
 static struct timespec g_follow_until; // until then the main loop looks by itself for the phone's voice session
 static unsigned g_remutes = 0;        // device-mute re-asserts this call (see drain_ctl_events)
@@ -386,7 +394,7 @@ static managed_t *manage(const char *name, const long long *want, int n, int wri
 // "SET call <control name>=<v1>[,<v2>...]": set during a call, restored after. How a non-Qualcomm platform (MediaTek,
 // Exynos) routes call audio is then data in its profile, not code.
 #define MAX_CALL_CONTROLS MAX_MANAGED
-static struct { char name[NAME_LEN]; long long v[MAX_VALUES]; int n; } g_cc[MAX_CALL_CONTROLS];
+static struct { char name[NAME_LEN]; long long v[MAX_VALUES]; int n; int quiet; } g_cc[MAX_CALL_CONTROLS];
 static int g_ncc = 0;
 static int call_control_add(const char *spec) {
     const char *eq = strrchr(spec, '=');
@@ -396,6 +404,7 @@ static int call_control_add(const char *spec) {
     if (len >= NAME_LEN) return -1;
     memcpy(g_cc[g_ncc].name, spec, len);
     g_cc[g_ncc].name[len] = 0;
+    g_cc[g_ncc].quiet = 0;
     int n = 0;
     for (const char *q = eq + 1; *q; ) {
         char *end;
@@ -407,6 +416,15 @@ static int call_control_add(const char *spec) {
     }
     g_cc[g_ncc++].n = n;
     return 0;
+}
+
+// "SET call.quiet <control name>": that call control keeps the host's own output silent (a volume at nothing, an
+// amplifier's mute); it is held past the call's end when the client asks for it (CALL_END quiet). Sent after the
+// control's "SET call" line.
+static int call_control_quiet(const char *name) {
+    for (int i = 0; i < g_ncc; i++)
+        if (strcmp(g_cc[i].name, name) == 0) { g_cc[i].quiet = 1; return 0; }
+    return -1;
 }
 
 // "SET silence <control name>=<value>": hold a control at a value for the daemon's lifetime.
@@ -494,11 +512,14 @@ static void call_orig_restore(void) {
     unlink(CALL_ORIG);
 }
 
-static void restore_all(const char *why) {
+// [keep_quiet]: the controls that keep the host's own outputs silent stay held and managed (see g_quiet).
+static void restore_calls(const char *why, int keep_quiet) {
     audio_call_end();
+    int kept = 0;
     // Last to first: a control managed twice (a call control naming a route control too) ends at its first original
     for (int i = g_nm - 1; i >= 0; i--) {
         managed_t *m = &g_m[i];
+        if (keep_quiet && m->linger) { kept++; continue; }
         if (m->write_only) {
             long long off[3] = { 0, p.vsid, p.ramp };
             ctl_write(m, off, 3);
@@ -507,13 +528,26 @@ static void restore_all(const char *why) {
         }
         LOGI("restored '%s' (%s)", m->name, why);
     }
-    g_nm = 0;
+    if (kept) {
+        int k = 0;
+        for (int i = 0; i < g_nm; i++) if (g_m[i].linger) g_m[k++] = g_m[i];
+        g_nm = k;
+        LOGI("%d control(s) of the host's own outputs stay held (%s)", kept, why);
+    } else {
+        g_nm = 0;
+    }
+    g_quiet = kept > 0;
     g_call = 0;
     g_session = 0;
     g_asked = 0;
     clear_device_mutes();
-    if (g_ctl >= 0 && !g_safe) unlink(CALL_ORIG);   // restored (in safe mode nothing was, nor could be)
+    if (g_ctl >= 0 && !g_safe) {                    // in safe mode nothing was restored, nor could be
+        if (g_quiet) call_orig_save();              // what is still held, for a start after a crash
+        else unlink(CALL_ORIG);
+    }
 }
+
+static void restore_all(const char *why) { restore_calls(why, 0); }
 
 // ------------------------------------------------------------------ the voice session a call really runs on
 //
@@ -588,6 +622,7 @@ static int call_start(int session) {
         return g_nm;
     }
     if (g_call) restore_all("new CALL_START");
+    int kept = g_quiet ? g_nm : 0;                // the last call's output silence, still held: this call's now
     g_asked = session;
     // A voice path that is up already says which session it is (see above); else the slot's, until one shows
     int live = live_session();
@@ -604,8 +639,21 @@ static int call_start(int session) {
     applied += manage(inject, &on, 1, 0) != NULL;
     applied += manage(p.mute_tx, mute, 3, 1) != NULL;
     applied += manage(p.mute_rx, mute, 3, 1) != NULL;
-    for (int i = 0; i < g_ncc; i++) applied += manage(g_cc[i].name, g_cc[i].v, g_cc[i].n, 0) != NULL;
+    for (int i = 0; i < g_ncc; i++) {
+        int held = 0;
+        for (int k = 0; k < kept && !held; k++) held = strcmp(g_m[k].name, g_cc[i].name) == 0;
+        if (held) { applied++; continue; }          // still held from the call before (g_quiet): as it is
+        managed_t *m = manage(g_cc[i].name, g_cc[i].v, g_cc[i].n, 0);
+        if (!m) continue;
+        applied++;
+        // Only a control nothing else of this call manages: one managed twice ends at its first original, which
+        // a part restored ahead of the other would break
+        int twice = 0;
+        for (int k = 0; k < g_nm - 1 && !twice; k++) twice = g_m[k].numid == m->numid;
+        m->linger = g_cc[i].quiet && !twice;
+    }
     g_call = 1;
+    g_quiet = 0;
     g_session = session;
     g_remutes = 0;
     // Not seen yet: the main loop looks for 10 s (dialling: the phone's voice path may start after this)
@@ -686,11 +734,11 @@ static void drain_ctl_events(void) {
         if (ev.type == SNDRV_CTL_EVENT_ELEM && (ev.data.elem.mask & SNDRV_CTL_EVENT_MASK_VALUE)
             && ev.data.elem.mask != SNDRV_CTL_EVENT_MASK_REMOVE) {
             on_ctl_event(ev.data.elem.id.numid);
-            if (g_call && !is_device_mute(ev.data.elem.id.numid)) route_changed = 1;
+            if ((g_call || g_quiet) && !is_device_mute(ev.data.elem.id.numid)) route_changed = 1;
         }
     }
     if (route_changed) {
-        reassert_device_mutes();
+        if (g_call) reassert_device_mutes();
         // The call's held controls too, by reading them back: not every driver tells of a write to its own control
         // (an amplifier's volume set anew by the phone's audio service as it switches a path on came with no event,
         // so the value held for the call was gone and nothing here knew). The same budget as any re-apply.
@@ -783,6 +831,7 @@ static int set_key(const char *key, const char *val) {
     if (strcmp(key, "capture.rate") == 0) { p.capture_rate = atoi(val); return 0; }
     if (strcmp(key, "capture.channels") == 0) { p.capture_channels = atoi(val); return 0; }
     if (strcmp(key, "call") == 0) return call_control_add(val);
+    if (strcmp(key, "call.quiet") == 0) return call_control_quiet(val);
     if (strcmp(key, "call.clear") == 0) { g_ncc = 0; return 0; }
     if (strcmp(key, "inject.rate") == 0) { p.inject_rate = atoi(val); return 0; }
     if (strcmp(key, "inject.channels") == 0) { p.inject_channels = atoi(val); return 0; }
@@ -827,7 +876,12 @@ static void handle_line(int fd, char *line) {
         if (neigh(strtok(NULL, " "), list, sizeof(list), &n) < 0) reply(fd, "ERR bad interface");
         else reply(fd, "OK %d %s", n, list);
     } else if (strcmp(cmd, "CALL_END") == 0) {
-        restore_all("CALL_END");
+        char *how = strtok(NULL, " ");
+        if (how && strcmp(how, "quiet") == 0) restore_calls("CALL_END, outputs kept silent", 1);
+        else restore_all("CALL_END");
+        reply(fd, "OK quiet=%d", g_quiet ? g_nm : 0);
+    } else if (strcmp(cmd, "QUIET_END") == 0) {
+        if (g_quiet) restore_all("QUIET_END");
         reply(fd, "OK");
     } else if (strcmp(cmd, "INVENTORY") == 0) {         // read-only: every control's description, to a root-only file
         // Not during a call: hundreds of ioctls on the mixer the call's routing and re-applies are using
@@ -1122,7 +1176,7 @@ int main(int argc, char **argv) {
             if (c->fd < 0 || pf->fd != c->fd || !(pf->revents & (POLLIN | POLLHUP | POLLERR))) continue;
             if (conn_read(c)) continue;
             LOGI("%s gone", c->owner ? "client" : "tool client");
-            if (c->owner && g_call) restore_all("client disconnected mid-call");
+            if (c->owner && (g_call || g_quiet)) restore_all("client disconnected mid-call");
             conn_close(c);
         }
     }

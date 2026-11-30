@@ -50,6 +50,8 @@ data class Profile(val id: String, val json: JSONObject, val source: String = "m
                 l += "SET call $k=$values"
             }
         }
+        // Which of them keep the host's own outputs silent: held on past the call's end ([Daemon.callIdle])
+        json.optJSONArray("quiet_controls")?.let { q -> for (i in 0 until q.length()) l += "SET call.quiet ${q.getString(i)}" }
         return l + silenceLines()
     }
 
@@ -343,8 +345,12 @@ object AutoProfile {
         // turns every power-up of the amplifier into a muted one (its source: mb_mute in tas256x_set_power_state);
         // it only sets a flag, so there is nothing to undo on the chip when the call ends and it is switched back.
         val ampMute = AMP_MUTES.filter(has)
-        if (quiet.isNotEmpty() || ampMute.isNotEmpty())
+        if (quiet.isNotEmpty() || ampMute.isNotEmpty()) {
             json.put("call_controls", JSONObject().apply { quiet.forEach { put(it, 0) }; ampMute.forEach { put(it, 1) } })
+            // All of them are the host's own silence: they stay held until the phone's audio has left the call, for
+            // what Android plays into the earpiece once a call is over (a busy tone, the beep at any call's end)
+            json.put("quiet_controls", org.json.JSONArray(quiet + ampMute))
+        }
         voicePcms(all)?.let { json.put("voice_pcm_by_session", it) }
         return Profile(json.getString("id"), json, "auto") to
             "inject PCM $pcm, routes '$inj1' / '$inj2'" + (if (vendor == null) " (from the sound card: the vendor paths name none)" else "") +

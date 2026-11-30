@@ -113,6 +113,10 @@ object SamsungAboxAutoProfile {
                 .put("route_by_session", JSONObject()))
             .put("session_by_slot", JSONObject().put("0", 1).put("1", 1))
             .put("call_controls", controls)
+            // The outputs held off are the host's own silence, kept until the phone's audio has left the call (the
+            // tones Android plays once a call is over); the route is given back at the call's end. One the route
+            // itself sets to something is the route's.
+            .put("quiet_controls", org.json.JSONArray((outputs + quiet).filter { controls.opt(it) == 0 }))
             .put("hal_params", JSONObject().put("enter", "g_call_forwarding_enable=true").put("leave", "g_call_forwarding_enable=false"))
             // The downlink this route records has passed the phone's own call volume (the modem is told the level of
             // Android's call volume). A Galaxy A30's first call test, 29 Nov 2026: our voice reached the caller, the

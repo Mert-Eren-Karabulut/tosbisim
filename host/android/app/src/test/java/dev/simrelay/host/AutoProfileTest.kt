@@ -98,6 +98,9 @@ class AutoProfileTest {
         val (muted, saidMuted) = build(listOf(paths), card = card + "SmartPA System Mute")
         assertEquals(1, muted!!.json.getJSONObject("call_controls").getInt("SmartPA System Mute"))
         assertTrue(muted.daemonSetLines().contains("SET call SmartPA System Mute=1"))
+        // Both are the host's own silence: held on until the phone's audio has left the call (Android's busy tone)
+        assertTrue(muted.daemonSetLines().containsAll(listOf("SET call.quiet SmartPA System Mute", "SET call.quiet TAS256X PLAYBACK VOLUME LEFT")))
+        assertEquals(muted.json.getJSONObject("call_controls").length(), muted.json.getJSONArray("quiet_controls").length())
         assertTrue(saidMuted, saidMuted.endsWith(", amplifier kept muted in a call (SmartPA System Mute)"))
     }
 
@@ -115,6 +118,8 @@ class AutoProfileTest {
         assertTrue("RX_RX1 Digital Volume" in p.controlNames())
         val (plain, _) = build(listOf(stockPaths), card = sagit - sagit.filter { "Digital Volume" in it }.toSet())
         assertFalse(plain!!.json.has("call_controls"))
+        assertFalse(plain.json.has("quiet_controls"))
+        assertTrue(plain.daemonSetLines().none { it.startsWith("SET call.quiet") })
     }
 
     // A Nokia 3.2's stock files (sdm429, 27 Nov 2026): the first session's route plays MultiMedia2, the second's MultiMedia9

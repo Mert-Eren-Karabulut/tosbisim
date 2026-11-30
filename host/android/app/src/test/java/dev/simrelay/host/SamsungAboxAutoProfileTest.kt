@@ -76,6 +76,12 @@ class SamsungAboxAutoProfileTest {
         assertEquals(1, c.getInt("ABOX SPUS OUT3"))                          // our stream on the mix the route sends on
         assertEquals(0, c.getInt("ABOX SPUS IN3"))                           // RDMA|SIFSM
         assertEquals(0, c.getInt("EP EP On")); assertEquals(0, c.getInt("HP HP On"))
+        // The outputs held off stay so until the phone's audio has left the call; the route is given back at its end
+        val q = j.getJSONArray("quiet_controls").let { a -> (0 until a.length()).map { a.getString(it) } }
+        assertTrue(q.toString(), q.containsAll(listOf("EP EP On", "HP HP On")))
+        assertTrue(q.toString(), q.none { it.startsWith("ABOX") })
+        assertTrue(p.daemonSetLines().contains("SET call.quiet EP EP On"))
+        assertTrue(p.daemonSetLines().indexOf("SET call.quiet EP EP On") > p.daemonSetLines().indexOf("SET call EP EP On=0"))
         assertEquals("g_call_forwarding_enable=true", p.halParams(true))
         assertEquals("g_call_forwarding_enable=false", p.halParams(false))
         assertTrue(p.callVolumeMax)                                          // the recorded downlink passes the phone's call volume

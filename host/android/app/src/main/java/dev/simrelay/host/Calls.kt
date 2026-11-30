@@ -93,7 +93,7 @@ object CallRegistry {
             Daemon.callActive(Daemon.profile()?.sessionForSlot(maxOf(slotOf(audible), 0)) ?: (maxOf(slotOf(audible), 0) + 1),
                 connected = audible.stateCompat == Call.STATE_ACTIVE)
         } else {
-            Daemon.callIdle()
+            Daemon.callIdle(quiet = noCallLeft())
             // A call without relayed audio (Basic mode, or one the iPhone didn't dial or answer): the host stays quiet.
             // TosbiSim governs every call from install until "Stop using this phone as a host", box mode or not, as
             // the phone app ([BasicSilence.wanted]: another phone app's call is its owner's).
@@ -109,9 +109,16 @@ object CallRegistry {
         alertingIds.remove(id)
         if (!dialingPhase()) RootCallState.stop()
         disown(call, id)
-        if (byId.values.none { it.stateCompat == Call.STATE_ACTIVE || it.stateCompat == Call.STATE_DIALING }) Daemon.callIdle()
+        if (byId.values.none { it.stateCompat == Call.STATE_ACTIVE || it.stateCompat == Call.STATE_DIALING }) Daemon.callIdle(quiet = noCallLeft())
         HotspotPause.calls(relayed = false, live = liveCalls())     // a call that's still relayed says so at its next change
     }
+
+    /**
+     * Every call on the phone is over or being hung up: what is still to come from the earpiece is Android's own tone
+     * for the call's end, which the host keeps silent ([Daemon.callIdle]). Another call (one that rings, the owner's
+     * own) needs the phone's outputs as they are.
+     */
+    private fun noCallLeft() = byId.values.none { it.stateCompat != Call.STATE_DISCONNECTED && it.stateCompat != Call.STATE_DISCONNECTING }
 
     /** Any call not yet over (a held one counts: the hotspot stays paused through a hold). */
     private fun liveCalls() = byId.values.any { it.stateCompat != Call.STATE_DISCONNECTED }

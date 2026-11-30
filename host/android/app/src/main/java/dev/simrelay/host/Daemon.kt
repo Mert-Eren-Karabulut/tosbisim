@@ -74,6 +74,7 @@ object Daemon {
         if (connected && connectedSince == 0L) connectedSince = android.os.SystemClock.elapsedRealtime()
         if (activeSession == session) return@execute
         activeSession = session
+        quiet.over()                                                     // the daemon keeps what it held, for this call
         CallAudioCheck.begin(when { HotspotPause.paused -> "paused"; ::appCtx.isInitialized && Hotspot.isOn(appCtx) -> "on"; else -> "off" })
         halParam(true)
         callVolume(true)
@@ -108,9 +109,16 @@ object Daemon {
             .onSuccess { Log.i(TAG, "audio service told: $kv") }.onFailure { Log.w(TAG, "audio service not told $kv: $it") }
     }
 
-    /** No active call any more. Idempotent. */
-    fun callIdle() = exec.execute {
-        if (activeSession == 0) return@execute
+    /**
+     * No active call any more. Idempotent. [quiet]: no other call is left on the phone either, so what keeps the
+     * host's own outputs silent stays held until the phone's audio has left the call ([QuietAfterCall]); with another
+     * call still there (the owner's own, one that rings) everything is given back at once, as that call's.
+     */
+    fun callIdle(quiet: Boolean = false) = exec.execute {
+        if (activeSession == 0) {
+            if (!quiet) this.quiet.end("another call is on the phone")
+            return@execute
+        }
         activeSession = 0
         val since = connectedSince
         connectedSince = 0L
@@ -119,13 +127,42 @@ object Daemon {
             val seconds = (android.os.SystemClock.elapsedRealtime() - since) / 1000
             reply?.let { sessionFollowed(it) }
             checkCallAudio(reply, seconds)
-            request("CALL_END")
+            callEnd(quiet)
             halParam(false); callVolume(false)
             // After the call's routes are given back: the look at the Bluetooth stack is a root command (three seconds at
             // most), and this executor is what the next call's start waits on
             val look = if (VoiceGate.fullVoice && CallAudioCheck.bridge().sessions > 0) LinkRadio.look() else null
             reply?.let { runCatching { CallAudioCheck.check(it, seconds, look) }.onFailure { e -> Log.w(TAG, "call audio check: $e") } }
-        } else { request("CALL_END"); halParam(false); callVolume(false) }
+        } else { callEnd(quiet); halParam(false); callVolume(false) }
+    }
+
+    private fun callEnd(quiet: Boolean) {
+        val kept = request(if (quiet) "CALL_END quiet" else "CALL_END")
+            ?.let { Regex("\\bquiet=(\\d+)").find(it)?.groupValues?.get(1)?.toIntOrNull() } ?: 0
+        if (kept > 0) this.quiet.begin(kept) else this.quiet.over()
+    }
+
+    // ------------------------------------------------------------------ the host's outputs after a call
+
+    /** What keeps the host's own outputs silent, held until the phone's audio has left the call ([QuietAfterCall]). */
+    private val quiet = QuietAfterCall(
+        inCall = { audio()?.mode.let { it == android.media.AudioManager.MODE_IN_CALL || it == android.media.AudioManager.MODE_IN_COMMUNICATION } },
+        watch = { changed -> if (android.os.Build.VERSION.SDK_INT >= 31) audio()?.let { ModeWatch.add(it, exec, changed) } else null },
+        later = { ms, what -> main.postDelayed({ exec.execute(what) }, ms) },
+        giveBack = { request("QUIET_END") },
+        now = { android.os.SystemClock.elapsedRealtime() },
+        log = { Log.i(TAG, it) })
+
+    private fun audio() = if (::appCtx.isInitialized) appCtx.getSystemService(android.media.AudioManager::class.java) else null
+
+    /** Android 12's audio mode callback, in a class of its own: Android 11 has no such interface to load. */
+    @android.annotation.TargetApi(31)
+    private object ModeWatch {
+        fun add(am: android.media.AudioManager, on: java.util.concurrent.Executor, changed: () -> Unit): () -> Unit {
+            val l = android.media.AudioManager.OnModeChangedListener { changed() }
+            am.addOnModeChangedListener(on, l)
+            return { am.removeOnModeChangedListener(l) }
+        }
     }
 
     @Volatile private var connectedSince = 0L
