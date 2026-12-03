@@ -72,6 +72,7 @@ typedef struct {
     unsigned numid;
     unsigned count;
     long long want[MAX_VALUES];
+    long long held[MAX_VALUES];   // what the control reads as while it holds our value (see learn_held)
     int nwant;
     struct snd_ctl_elem_value orig;   // the whole value before we touched it (every channel), restored as is
     int have_orig;
@@ -353,12 +354,64 @@ static void clear_device_mutes(void) {
     ctl_set_by_name(p.mute_rx, off, 3);
 }
 
+// A control is taken only if the kernel takes its own value back. What it read before our first write is what the
+// call's end puts back, and a driver that refuses that number leaves the control at our value until a reboot.
+// Qualcomm's "bolero" codec declares its RX_RXn (Mix) Digital Volume as an SX control of -84..40: a kernel with the
+// bounds check for such controls refuses every value above 40 there, 0 dB (84) among them, so the six volumes a call
+// held at nothing stayed at -84 dB after it, and the phone's own audio software could not raise them again either
+// (a Mi 10T Pro on an Android 15 ROM, 2 Dec 2026: "write ... failed: Invalid argument" at every call's end).
+// Asked before our value goes in, by writing the control's own value: where it is taken, that changes nothing.
+// Asked of gains only (an integer control with a dB scale, or "Volume" in its name) and only where our value is
+// another one: a switch or an enum has no range a driver could disagree about, and a vendor's number control may do
+// something at every write, its own value or not. A control that refused is remembered: later calls leave it alone
+// without asking again.
+static unsigned g_refused[MAX_MANAGED];
+static int g_nrefused = 0;
+
+static int refused(unsigned numid) {
+    for (int i = 0; i < g_nrefused; i++) if (g_refused[i] == numid) return 1;
+    return 0;
+}
+
+static int takes_its_own_value(managed_t *m) {
+    if (m->write_only || !m->have_orig || g_safe || m->info.type != SNDRV_CTL_ELEM_TYPE_INTEGER) return 1;
+    if (!(m->info.access & SNDRV_CTL_ELEM_ACCESS_TLV_READ) && !strstr(m->name, "Volume")) return 1;
+    int same = 1;
+    for (int i = 0; i < m->nwant; i++) same &= m->orig.value.integer.value[i] == m->want[i];
+    if (same) return 1;
+    struct snd_ctl_elem_value back = m->orig;
+    crumb_arm();
+    if (ioctl(g_ctl, SNDRV_CTL_IOCTL_ELEM_WRITE, &back) == 0) return 1;
+    int err = errno;
+    LOGW("'%s' won't take its own value %ld back (%s): not held, left as it is", m->name, m->orig.value.integer.value[0], strerror(err));
+    if (err == EINVAL && g_nrefused < MAX_MANAGED) g_refused[g_nrefused++] = m->numid;
+    return 0;
+}
+
+// What the control reads as while it holds our value: a driver may answer a read with another number than the one
+// written (the same codec's volumes read 256 too high below 0 dB: our 0 comes back as 256; another driver rounds or
+// clamps). Every look at such a control then took it for rewritten by someone else: a burst of writes at each route
+// change, then "won't keep our value", for the whole call. Read back right after our write; an answer that differs
+// counts only if a second write and read give it again (someone else's write in between would not repeat).
+static void learn_held(managed_t *m) {
+    memcpy(m->held, m->want, sizeof(m->held));
+    if (m->write_only || g_safe || g_ctl < 0) return;
+    long long r1[MAX_VALUES] = { 0 }, r2[MAX_VALUES] = { 0 };
+    size_t len = sizeof(long long) * (size_t)m->nwant;
+    if (ctl_read_t(m->numid, r1, m->count, m->enumerated) < 0 || memcmp(r1, m->want, len) == 0) return;
+    if (ctl_write(m, m->want, m->nwant) < 0 || ctl_read_t(m->numid, r2, m->count, m->enumerated) < 0) return;
+    if (memcmp(r1, r2, len) != 0) return;
+    memcpy(m->held, r1, len);
+    LOGW("'%s' reads %lld while it holds our %lld: a change by someone else is told from that", m->name, r1[0], m->want[0]);
+}
+
 static managed_t *manage_in(managed_t *list, int *count, const char *name, const long long *want, int n, int write_only) {
     struct snd_ctl_elem_info info;
     if (!*name) return NULL;
     if (ctl_info(name, &info) < 0) { LOGW("no control '%s'", name); return NULL; }
     if (*count == MAX_MANAGED) { LOGE("too many managed controls"); return NULL; }
     if (!value_ok(name, &info, want, n)) return NULL;
+    if (refused(info.id.numid)) return NULL;        // said once, when it refused
     // One owner per control: held by silence and by a call with other values, they'd overwrite each other for ever
     managed_t *other = list == g_m ? g_perm : g_m;
     int nother = list == g_m ? g_np : g_nm;
@@ -367,7 +420,7 @@ static managed_t *manage_in(managed_t *list, int *count, const char *name, const
             LOGE("'%s' is already held at another value: not managed twice", name);
             return NULL;
         }
-    managed_t *m = &list[(*count)++];
+    managed_t *m = &list[*count];
     memset(m, 0, sizeof(*m));
     strncpy(m->name, name, NAME_LEN - 1);
     m->numid = info.id.numid;
@@ -381,7 +434,10 @@ static managed_t *manage_in(managed_t *list, int *count, const char *name, const
         m->orig.id.numid = m->numid;
         m->have_orig = g_ctl >= 0 && ioctl(g_ctl, SNDRV_CTL_IOCTL_ELEM_READ, &m->orig) == 0;
     }
-    ctl_write(m, want, n);
+    if (!takes_its_own_value(m)) return NULL;
+    (*count)++;
+    memcpy(m->held, m->want, sizeof(m->held));
+    if (ctl_write(m, want, n) == 0) learn_held(m);
     LOGI("managed '%s' numid=%u -> %lld (orig %lld)", name, m->numid, want[0],
          !m->have_orig ? -1LL : m->enumerated ? (long long)m->orig.value.enumerated.item[0] : m->orig.value.integer.value[0]);
     return m;
@@ -440,7 +496,10 @@ static int silence_add(const char *spec) {
     long long v = strtoll(eq + 1, &end, 0);
     if (end == eq + 1 || *end) { LOGE("silence '%s': not a number", spec); return -1; }
     for (int i = 0; i < g_np; i++)
-        if (strcmp(g_perm[i].name, name) == 0) { if (ctl_write(&g_perm[i], &v, 1) == 0) g_perm[i].want[0] = v; return 0; }
+        if (strcmp(g_perm[i].name, name) == 0) {
+            if (ctl_write(&g_perm[i], &v, 1) == 0) { g_perm[i].want[0] = v; learn_held(&g_perm[i]); }
+            return 0;
+        }
     return manage_in(g_perm, &g_np, name, &v, 1, 0) ? 0 : -1;
 }
 
@@ -694,7 +753,8 @@ static void reapply_in(managed_t *list, int count, unsigned numid) {
         } else {
             // Read back and compare, at any time: a HAL write right after ours (call start) must not slip through.
             long long cur[MAX_VALUES] = { 0 };
-            if (ctl_read_t(numid, cur, m->count, m->enumerated) == 0 && memcmp(cur, m->want, sizeof(long long) * m->nwant) == 0) continue;
+            // Against what the control reads as with our value in it, which is not always our value (learn_held).
+            if (ctl_read_t(numid, cur, m->count, m->enumerated) == 0 && memcmp(cur, m->held, sizeof(long long) * m->nwant) == 0) continue;
         }
         // Budget: 5 re-applies a second. A driver that normalises our value, or another writer that insists, would
         // otherwise keep the daemon re-writing for ever and starve everything else (audit, 19 Oct).

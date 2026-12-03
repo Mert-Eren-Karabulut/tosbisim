@@ -1,5 +1,11 @@
 [
   {
+    "version": "0.12.52",
+    "code": 88,
+    "en": "On some phones with Qualcomm chips, six volume controls of the wired-headphone path stayed turned all the way down after a call until the phone was restarted: their kernel refuses to take the normal value back. Before the host holds a volume control for a call, it now checks that the phone takes the control's own value back, and leaves the control alone if it does not. A Mi 10T Pro showed this. If you plug wired headphones into such a host, restart it once after this update.\nSome volume controls report a different number than the one that was set. During a call the host kept setting them again and again for nothing; it now knows what such a control reports and only steps in when something else really changes it.",
+    "tr": "Qualcomm çipli bazı telefonlarda kablolu kulaklık yolundaki altı ses düzeyi, aramadan sonra telefon yeniden başlatılana kadar en kısıkta kalıyordu: bu telefonların çekirdeği olağan değerin geri yazılmasını reddediyor. Ana cihaz artık bir ses düzeyini arama için tutmadan önce telefonun o düzeyin kendi değerini geri kabul edip etmediğine bakıyor; etmiyorsa ona dokunmuyor. Bunu bir Mi 10T Pro gösterdi. Böyle bir ana cihaza kablolu kulaklık takıyorsanız bu güncellemeden sonra bir kez yeniden başlatın.\nBazı ses düzeyleri, ayarlanan sayıdan farklı bir sayı bildiriyor. Ana cihaz arama sırasında bunları boş yere tekrar tekrar ayarlıyordu; artık böyle bir düzeyin ne bildirdiğini biliyor ve yalnızca onu gerçekten başka bir şey değiştirdiğinde devreye giriyor."
+  },
+  {
     "version": "0.12.51",
     "code": 87,
     "en": "On some phones the host's own earpiece could be heard during a call: for example Android's ringing tone, which it plays into the earpiece while the person you called is ringing. On these phones the earpiece and the speaker hang on separate amplifier chips (Cirrus Logic), and the host silenced other volumes that are not on the way to them. It now keeps those amplifiers silent for the whole call as well. This applies to full-voice hosts with Qualcomm chips. A Mi 10T Pro showed this.\nInstalling on a phone older than Android 11: the installer now stops and says that the host needs Android 11 or newer. Before, it said \"installed\", and after the restart the app was simply not there.",

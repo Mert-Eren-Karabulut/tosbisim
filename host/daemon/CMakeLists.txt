@@ -20,3 +20,9 @@ add_executable(simrelayd simrelayd.c audio.c box.c)
 target_link_options(simrelayd PRIVATE "-Wl,-z,max-page-size=16384" "-Wl,-z,common-page-size=16384")
 target_compile_options(simrelayd PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(simrelayd PRIVATE opus log m dl)
+
+# The control handling against a made-up kernel (test/controls_test.c). Built and run by ./test.sh on a phone or an
+# emulator; never part of the module (build.sh builds the simrelayd target only).
+add_executable(controls_test EXCLUDE_FROM_ALL test/controls_test.c audio.c box.c)
+target_compile_options(controls_test PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(controls_test PRIVATE opus log m dl)
