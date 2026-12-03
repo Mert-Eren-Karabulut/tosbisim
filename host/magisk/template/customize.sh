@@ -11,6 +11,16 @@ if [ "$APATCH" = true ] || [ "$KSU" = true ]; then
     abort "! Install one first (e.g. Magic Mount or Hybrid Mount), restart, then install TosbiSim again."
   fi
 fi
+# The app this module carries needs Android 11 (API 30). On an older Android this install went through and said
+# "installed", and Android then leaves such an app out at the restart without a word: the owner's phone would never
+# find a host. Say so here, where it is read (30 Nov 2026: a host named as a Galaxy J7 Core, a model whose own
+# firmware stops at Android 9, "everything installed", never seen by the phone; its Android version not known yet).
+SDK=${API:-$(getprop ro.build.version.sdk)}
+if [ -n "$SDK" ] && [ "$SDK" -lt 30 ] 2>/dev/null; then
+  ui_print "! TosbiSim Host needs Android 11 or newer."
+  ui_print "! This phone runs Android $(getprop ro.build.version.release)."
+  abort "! Not installed. A phone that stops at an older Android needs a newer (custom) system first."
+fi
 # A new install means a host is wanted again: the mark "Stop using this phone as a host" left behind (the app's
 # Retire.givenBack) and its boot script go (a tester reinstalled after a removal, 4 Nov 2026). Here, and once more by
 # service.sh at the first boot: a restart right after the install lost this delete on the APatch emulator.

@@ -233,6 +233,22 @@ object VendorAudio {
             .map { it.groupValues[1] }.toList()
     }.distinct()
 
+    private val CIRRUS_CTL = Regex("""<ctl name="((?:[^" ]+ )?)(?:PCM Source|AMP PCM Gain|Digital PCM Volume)"""")
+
+    /**
+     * The volume of each Cirrus Logic smart amplifier the phone's files name, by the amplifier's own name for itself
+     * ("RCV Digital PCM Volume" for the earpiece's, plain "Digital PCM Volume" for a speaker's, and "Left", "Right",
+     * "SPK", "R", "FL"... on other phones: 20 such names in the firmware corpus, 3 Dec 2026). A phone's files set these
+     * amplifiers up by their source and gain and mostly leave the volume as it is, so [outputVolumes] finds nothing
+     * to hold on them: a Mi 10T Pro's earpiece and speaker hang on two of them, the eight codec volumes held for its
+     * calls were none of theirs, and its owner heard the call's earpiece sound from the host as well (Android's own
+     * ringing tone ran four seconds into that earpiece on an outgoing call, in its Telecom record; 3 Dec 2026). The
+     * volume's zero is the driver's mute (cs35l41: the bottom of its scale, marked mute), and nothing but this control
+     * writes its register.
+     */
+    fun amplifierVolumes(mixers: List<String>): List<String> =
+        mixers.flatMap { x -> CIRRUS_CTL.findAll(x).map { it.groupValues[1] + "Digital PCM Volume" }.toList() }.distinct()
+
     /**
      * The in-call music route when the vendor's files name none: the sound card's own. A custom ROM's audio files can
      * leave the path out while its kernel still has the control and the stream: a Mi 6 on LineageOS 22 (the only way
@@ -371,12 +387,14 @@ object AutoProfile {
      *
      * First the ones the phone's own files set on its output paths ([VendorAudio.outputVolumes]): which chip drives
      * the earpiece differs by phone, and that Poco's is a separate amplifier ("TAS256X PLAYBACK VOLUME LEFT") the
-     * codec's volumes never touch, so holding only those (host 0.12.43) changed nothing there. Then the codec's own,
-     * as Qualcomm's codecs name them: RX_RXn (the newer "bolero" codec macros), RXn (WCD9335/934x and the SoCs'
-     * internal codecs), WSA_RXn (the smart speaker amplifiers), each with its "Mix" twin.
+     * codec's volumes never touch, so holding only those (host 0.12.43) changed nothing there. Then the volumes of
+     * the Cirrus amplifiers the files name ([VendorAudio.amplifierVolumes]), which the files themselves seldom set.
+     * Then the codec's own, as Qualcomm's codecs name them: RX_RXn (the newer "bolero" codec macros), RXn
+     * (WCD9335/934x and the SoCs' internal codecs), WSA_RXn (the smart speaker amplifiers), each with its "Mix" twin.
      */
     internal fun hostVolumes(has: (String) -> Boolean, mixers: List<String> = emptyList()): List<String> =
-        (VendorAudio.outputVolumes(mixers) + ((0..2).map { "RX_RX$it" } + (0..8).map { "RX$it" } + (0..1).map { "WSA_RX$it" })
+        (VendorAudio.outputVolumes(mixers) + VendorAudio.amplifierVolumes(mixers) +
+            ((0..2).map { "RX_RX$it" } + (0..8).map { "RX$it" } + (0..1).map { "WSA_RX$it" })
             .flatMap { listOf("$it Digital Volume", "$it Mix Digital Volume") }).distinct().filter(has).take(24)
 }
 

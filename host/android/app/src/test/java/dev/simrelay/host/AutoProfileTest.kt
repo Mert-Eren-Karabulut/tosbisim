@@ -104,6 +104,36 @@ class AutoProfileTest {
         assertTrue(saidMuted, saidMuted.endsWith(", amplifier kept muted in a call (SmartPA System Mute)"))
     }
 
+    @Test fun theVolumesOfTheAmplifiersThePhonesFilesOnlySetUpAreHeldToo() {
+        // A Mi 10T Pro: earpiece and speaker on two Cirrus amplifiers, which its files set up by source and gain and
+        // never by volume; the headphones' volumes are the only ones its output paths give a number
+        val paths = stockPaths.replace("</mixer>", """
+            <ctl name="PCM Source" value="None" />
+            <ctl name="AMP PCM Gain" value="18" />
+            <ctl name="RCV PCM Source" value="None" />
+            <ctl name="RCV AMP PCM Gain" value="18" />
+            <ctl name="RCV DACPCM Source" value="None" />
+            <path name="speaker"><ctl name="PCM Source" value="DSP" /><ctl name="RCV PCM Source" value="DSP" /></path>
+            <path name="handset"><ctl name="RCV PCM Source" value="DSP" /><ctl name="RCV AMP PCM Gain" value="0" /></path>
+            <path name="voice-speaker"><path name="speaker" /><ctl name="TOP AMP PCM Gain" value="14" /></path>
+            <path name="headphones"><ctl name="HPHL Volume" value="20" /><ctl name="Left Digital PCM Volume" value="817" /></path>
+            </mixer>""")
+        assertEquals(listOf("HPHL Volume", "Left Digital PCM Volume"), VendorAudio.outputVolumes(listOf(paths)))
+        assertEquals(listOf("Digital PCM Volume", "RCV Digital PCM Volume", "TOP Digital PCM Volume", "Left Digital PCM Volume"),
+            VendorAudio.amplifierVolumes(listOf(paths)))
+        // Only the ones the card has; one both lists name is held once
+        val card = sagit - sagit.filter { "Digital Volume" in it }.toSet() +
+            setOf("HPHL Volume", "Digital PCM Volume", "RCV Digital PCM Volume", "Left Digital PCM Volume", "RX_RX0 Digital Volume")
+        val (p, said) = build(listOf(paths), card = card)
+        val cc = p!!.json.getJSONObject("call_controls")
+        assertEquals(setOf("HPHL Volume", "Left Digital PCM Volume", "Digital PCM Volume", "RCV Digital PCM Volume", "RX_RX0 Digital Volume"),
+            cc.keys().asSequence().toSet())
+        assertTrue(said, said.endsWith(", 5 host volume controls held at 0 in a call"))
+        assertTrue(p.daemonSetLines().containsAll(listOf("SET call RCV Digital PCM Volume=0", "SET call.quiet RCV Digital PCM Volume")))
+        // Files that name no such amplifier: nothing of the kind is asked for
+        assertEquals(emptyList<String>(), VendorAudio.amplifierVolumes(listOf(stockPaths)))
+    }
+
     @Test fun theHostsOwnVolumesAreHeldSilentInACall() {
         // A Poco X3 NFC's codec: three playback volumes and their mix twins; no call control where the card has none
         val poco = sagit + setOf("RX_RX0 Digital Volume", "RX_RX1 Digital Volume", "RX_RX2 Digital Volume", "RX_RX0 Mix Digital Volume",

@@ -1,5 +1,11 @@
 [
   {
+    "version": "0.12.51",
+    "code": 87,
+    "en": "On some phones the host's own earpiece could be heard during a call: for example Android's ringing tone, which it plays into the earpiece while the person you called is ringing. On these phones the earpiece and the speaker hang on separate amplifier chips (Cirrus Logic), and the host silenced other volumes that are not on the way to them. It now keeps those amplifiers silent for the whole call as well. This applies to full-voice hosts with Qualcomm chips. A Mi 10T Pro showed this.\nInstalling on a phone older than Android 11: the installer now stops and says that the host needs Android 11 or newer. Before, it said \"installed\", and after the restart the app was simply not there.",
+    "tr": "Bazı telefonlarda arama sırasında ana cihazın kendi ahizesinden ses duyulabiliyordu: örneğin aradığınız kişi çalarken Android'in ahizeye verdiği çalma sesi. Bu telefonlarda ahize ve hoparlör ayrı yükseltici çiplerine (Cirrus Logic) bağlı; ana cihaz ise onlara giden yolda olmayan başka ses düzeylerini susturuyordu. Artık arama boyunca bu yükselticileri de sessiz tutuyor. Qualcomm çipli, tam sesli ana cihazlar için geçerli. Bir Mi 10T Pro bunu gösterdi.\nAndroid 11'den eski bir telefona kurulum: kurulum artık duruyor ve ana cihazın Android 11 veya daha yenisini gerektirdiğini söylüyor. Önceden \"kuruldu\" diyordu, yeniden başlatmadan sonra ise uygulama ortada yoktu."
+  },
+  {
     "version": "0.12.50",
     "code": 86,
     "en": "When the person you called was busy, the host played the busy tone out loud too, along with your own phone. Android plays that tone on the host after the call has already ended, and the host stopped silencing its earpiece and speaker the moment the call ended. It now keeps them silent until the phone's audio has really left the call, so the busy tone, the \"number can't be reached\" tone and the short beep at the end of a call are no longer heard from the host. This applies to full-voice hosts with Qualcomm and Samsung Exynos chips. A Poco X3 NFC showed this.",
