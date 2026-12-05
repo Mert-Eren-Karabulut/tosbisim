@@ -513,6 +513,9 @@ object Relay {
     /** [start] ran in this process (Retire can run from a host whose service never came up). */
     fun started(): Boolean = ::app.isInitialized
 
+    /** The last step taken for a link without a Hello ("services changed", "drop", "Bluetooth reset"), "" when none. */
+    fun lastSilentStep(): String = silentSteps.values.lastOrNull()?.first ?: ""
+
     /** The paired phone's Bluetooth address as it was when it paired, null when none is paired. */
     fun clientMac(): String? =
         if (started() && pinned() != null) app.getSharedPreferences("relay", Context.MODE_PRIVATE).getString("client_mac", null) else null
@@ -738,6 +741,12 @@ object Relay {
                 WakeAlarm.set(app, "hello-reset", 3000) {
                     if (d.address !in trusted && ble.connectedDevices().any { it.address == d.address } &&
                         CallRegistry.snapshot().none { it.state != CallEvent.State.ENDED }) {
+                        // Not where a Bluetooth restart drops the pairing itself: the cure would be the end of it
+                        if (PairWatch.restartDropsBond()) {
+                            Log.i(TAG, "link ${d.address} still up without a Hello: no Bluetooth reset (a restart would drop this phone's pairing)")
+                            silentSteps[d.address] = "no reset (it would drop the pairing)" to (linkNo[d.address] ?: 0)
+                            return@set
+                        }
                         Log.i(TAG, "link ${d.address} still up without a Hello: resetting Bluetooth so the phone reconnects")
                         silentSteps[d.address] = "Bluetooth reset" to (linkNo[d.address] ?: 0)
                         // Detached: if this app dies in those 2 s, Bluetooth must still come back on

@@ -1,5 +1,11 @@
 [
   {
+    "version": "0.12.56",
+    "code": 92,
+    "en": "On some phones the pairing with your phone was lost after every host update: the phone showed \"not paired\" and had to be set up again. When your phone stays silent after the host restarts, the host's last step was to switch its own Bluetooth off and on, and on these phones Android deletes the pairing whenever Bluetooth starts (their Bluetooth software keeps two records for one phone, and Android removes both). The host now recognises such a phone and leaves Bluetooth alone there. A Doov R70 showed this.\nOn such a phone, restarting the host or switching its Bluetooth off and on by hand still loses the pairing: pair again afterwards. The update to this version can lose it one last time.",
+    "tr": "Bazı telefonlarda her ana cihaz güncellemesinden sonra telefonunuzla eşleştirme kayboluyordu: telefon \"eşleştirilmemiş\" gösteriyor, yeniden kurmak gerekiyordu. Ana cihaz yeniden başladıktan sonra telefonunuz sessiz kalırsa, ana cihazın son adımı kendi Bluetooth'unu kapatıp açmaktı; bu telefonlarda ise Android, Bluetooth her başladığında eşleştirmeyi siliyor (Bluetooth yazılımları tek telefon için iki kayıt tutuyor, Android ikisini de kaldırıyor). Ana cihaz artık böyle bir telefonu tanıyor ve orada Bluetooth'a dokunmuyor. Bir Doov R70 bunu gösterdi.\nBöyle bir telefonda ana cihazı yeniden başlatmak ya da Bluetooth'unu elle kapatıp açmak eşleştirmeyi yine kaybettirir: sonrasında yeniden eşleştirin. Bu sürüme güncelleme de son bir kez kaybettirebilir."
+  },
+  {
     "version": "0.12.55",
     "code": 91,
     "en": "Phones with MediaTek's older entry-level chips (the experimental set-up of 0.12.54): the first real calls on it, on a Doov R70, carried both directions, but the caller's voice arrived very quiet, too quiet for the call test to count it as heard. On these chips part of the call volume is applied before the point where the host reads the call, so the host now puts the phone's call volume at its top for a relayed call and back after it. The host itself stays silent: its amplifiers are held off during the call.\nIf Android drops the pairing with your phone by itself, the host now reports it at once with what the phone's Bluetooth software said, so that we can find why. On one phone the pairing was lost whenever either side restarted.",

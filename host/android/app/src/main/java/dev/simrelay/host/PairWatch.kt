@@ -92,7 +92,13 @@ object PairWatch {
                         Log.i(TAG, "pairing: ${who(mac)} $text")
                         if (before == BluetoothDevice.BOND_BONDED && now == BluetoothDevice.BOND_NONE) bondLost(mac, why)
                     }
-                    BluetoothDevice.ACTION_ACL_CONNECTED -> note(mac, "radio link up${transportName(i).ifEmpty { d?.let { " (${typeName(it)})" }.orEmpty() }}")
+                    BluetoothDevice.ACTION_ACL_CONNECTED -> {
+                        note(mac, "radio link up${transportName(i).ifEmpty { d?.let { " (${typeName(it)})" }.orEmpty() }}")
+                        // A classic-radio link to the phone that is pairing with us over LE: a cross-key pairing
+                        val pairingNow = lastAcceptAt != 0L && SystemClock.elapsedRealtime() - lastAcceptAt < 30_000 && mac != null && mac == lastMac
+                        if (pairingNow && i.getIntExtra("android.bluetooth.device.extra.TRANSPORT", 0) == 1)
+                            restartDropsBond("a cross-key pairing (a classic-radio link as it paired)")
+                    }
                     BluetoothDevice.ACTION_ACL_DISCONNECTED -> note(mac, "radio link down${transportName(i)}")
                     "android.bluetooth.device.action.PAIRING_CANCEL" -> { note(mac, "Android cancelled the pairing"); Log.i(TAG, "pairing: ${who(mac)} cancelled by Android") }
                 }
@@ -119,6 +125,7 @@ object PairWatch {
         if (helloMac == mac && SystemClock.elapsedRealtime() - helloAt < HELLO_FIRST_MS) { note(mac, "its Hello had come already"); return }
         lastMac = mac
         acceptedAt = SystemClock.elapsedRealtime()
+        lastAcceptAt = acceptedAt
         waits = 0
         WakeAlarm.set(app, "pair-watch", WAIT_MS) { check() }
     }
@@ -162,6 +169,31 @@ object PairWatch {
     }
 
     @Volatile private var lostSent = 0L
+    @Volatile private var lastAcceptAt = 0L        // like acceptedAt, and kept when the pairing's Hello has come
+    @Volatile private var bluetoothDownAt = 0L
+
+    /** Bluetooth is going off (BleLink): a bond that goes in the next half minute went with the restart. */
+    fun bluetoothWentDown() { bluetoothDownAt = SystemClock.elapsedRealtime() }
+
+    /**
+     * On this phone a restart of Bluetooth drops the paired phone's bond, so nothing of ours may restart it. Android
+     * 13 and 14 remove, as each bonded device is loaded at Bluetooth's start, any other bonded record of the same
+     * identity address (AdapterProperties.cleanupPrevBondRecordsFor: "Removing old bond record"); a phone whose
+     * Bluetooth software pairs an iPhone "cross-key" keeps two records for it, one of the LE bond and one of the
+     * classic key derived from it, and at the next start each is the other's "old record": both go, with their keys
+     * (a Doov R70, 6 Dec 2026, in its own stack's lines: "found device with a known identity address",
+     * "cleanupPrevBondRecordsFor", "Removing bonded device" four times, 1.5 s after the host's own Bluetooth reset
+     * for a link without a Hello; the iPhone then answers "Authentication is insufficient" until its owner pairs
+     * anew). Known from the pairing itself (a classic-radio link to the phone as it pairs) or from a bond that went
+     * with a Bluetooth restart; kept for good: it is this phone's Bluetooth software, not this pairing.
+     */
+    fun restartDropsBond(): Boolean = ::app.isInitialized && app.getSharedPreferences("pairwatch", Context.MODE_PRIVATE).getBoolean("restart_drops_bond", false)
+
+    private fun restartDropsBond(why: String) {
+        if (restartDropsBond()) return
+        app.getSharedPreferences("pairwatch", Context.MODE_PRIVATE).edit().putBoolean("restart_drops_bond", true).apply()
+        Log.w(TAG, "pairing: a Bluetooth restart would drop this pairing ($why): the host won't reset Bluetooth for a silent link")
+    }
 
     /**
      * Android dropped the paired phone's bond, and not because we asked: an Unpair or a retirement clears the phone's
@@ -173,13 +205,18 @@ object PairWatch {
      */
     private fun bondLost(mac: String?, why: String) {
         if (mac == null || !Relay.started() || Relay.clientMac() != mac) return
-        Log.w(TAG, "pairing: the paired phone's bond was dropped by Android${if (why.isEmpty()) "" else " ($why)"}")
+        val sinceDown = if (bluetoothDownAt == 0L) -1L else SystemClock.elapsedRealtime() - bluetoothDownAt
+        val withRestart = sinceDown in 0..30_000
+        Log.w(TAG, "pairing: the paired phone's bond was dropped by Android${if (why.isEmpty()) "" else " ($why)"}" +
+            if (withRestart) ", $sinceDown ms after Bluetooth went off" else "")
+        if (withRestart) restartDropsBond("the bond went with a Bluetooth restart")
         Thread {
             val now = SystemClock.elapsedRealtime()
             if (lostSent != 0L && now - lostSent < 10 * 60_000L) return@Thread
             lostSent = now
             Thread.sleep(1500)                                   // what follows the drop belongs in the record too
             val detail = JSONObject().put("what", "by android").put("why", why)
+                .put("after_bluetooth_off_ms", if (withRestart) sinceDown else -1).put("reset_was", Relay.lastSilentStep())
             fill(detail)
             Diag.event("bond_lost", detail, force = true)
         }.apply { isDaemon = true; name = "bond-lost" }.start()
