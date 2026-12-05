@@ -26,3 +26,9 @@ target_link_libraries(simrelayd PRIVATE opus log m dl)
 add_executable(controls_test EXCLUDE_FROM_ALL test/controls_test.c audio.c box.c)
 target_compile_options(controls_test PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(controls_test PRIVATE opus log m dl)
+
+# The stepped route (MediaTek's older audio driver) against a model of that driver: the daemon's control side and the
+# audio pump, both compiled in (test/stepped_test.c, test/stepped_audio.c). Built and run by ./test.sh as well.
+add_executable(stepped_test EXCLUDE_FROM_ALL test/stepped_test.c test/stepped_audio.c box.c)
+target_compile_options(stepped_test PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(stepped_test PRIVATE opus log m dl)

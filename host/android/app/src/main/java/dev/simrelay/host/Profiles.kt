@@ -52,6 +52,15 @@ data class Profile(val id: String, val json: JSONObject, val source: String = "m
         }
         // Which of them keep the host's own outputs silent: held on past the call's end ([Daemon.callIdle])
         json.optJSONArray("quiet_controls")?.let { q -> for (i in 0 until q.length()) l += "SET call.quiet ${q.getString(i)}" }
+        // Which of them are at rest at our value (an amplifier's switch, off): given back only to a call that still runs
+        json.optJSONArray("rest_controls")?.let { q -> for (i in 0 until q.length()) l += "SET call.rest ${q.getString(i)}" }
+        // A route whose streams the daemon opens in steps around this selector (MediaTek's older driver), and how often
+        // it reads the held controls back where the driver tells of no change. Always sent: another profile's are gone
+        name("uplink.select", json.optString("uplink_select"))
+        val rates = json.optJSONArray("voice_rate_controls")
+        name("voice.rate.play", rates?.optString(0))
+        name("voice.rate.rec", rates?.optString(1))
+        l += "SET watch ${json.optInt("watch_ms", 0)}"
         return l + silenceLines()
     }
 
@@ -71,7 +80,7 @@ data class Profile(val id: String, val json: JSONObject, val source: String = "m
         val routes = json.optJSONObject("inject")?.optJSONObject("route_by_session")
         val mute = json.optJSONObject("mute")
         fun keys(k: String) = json.optJSONObject(k)?.keys()?.asSequence()?.toList().orEmpty()
-        return (listOfNotNull(json.optJSONObject("capture")?.optString("route"), mute?.optString("tx"), mute?.optString("rx")) +
+        return (listOfNotNull(json.optJSONObject("capture")?.optString("route"), mute?.optString("tx"), mute?.optString("rx"), json.optString("uplink_select")) +
             routes?.keys()?.asSequence()?.map { routes.optString(it) }?.toList().orEmpty() + keys("call_controls") + keys("silence"))
             .filter { it.isNotEmpty() && it != "-" }.distinct()
     }
@@ -288,7 +297,14 @@ object AutoProfile {
         val ask = { n: String -> asking(n) ?: throw java.io.IOException("no answer from the daemon") }
         val has = { n: String -> ask(n).startsWith("OK") }
         val files = VendorAudio.files()
-        files.firstOrNull { it.name == "audio_device.xml" }?.let { return@runCatching MtkAutoProfile.build(it.readText(), has) }
+        files.firstOrNull { it.name == "audio_device.xml" }?.let { f ->
+            MtkAutoProfile.build(f.readText(), has)?.let { return@runCatching it }
+            // No modem path in its files: MediaTek's older driver, whose kernel has the USB-call stream instead
+            val (usb, saidUsb) = MtkUsbCallAutoProfile.build(Build.DEVICE, ask, AsoundPcm.lines())
+            why = saidUsb
+            if (saidUsb.isNotEmpty()) Log.i(TAG, "auto profile${if (usb != null) " built" else ""}: $saidUsb")
+            return@runCatching usb
+        }
         // Samsung's pre-ABOX Exynos (custom ROMs only): known by its kernel controls, whatever the ROM's audio files say
         val (samsung, said) = SamsungMixerAutoProfile.build(Build.DEVICE, ask, AsoundPcm::byName)
         if (said.isNotEmpty()) {

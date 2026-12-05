@@ -25,6 +25,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/eventfd.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <time.h>
@@ -462,23 +463,292 @@ static void pcm_wake_all(void) {
     pthread_mutex_unlock(&g_live_lock);
 }
 
-static void *capture_main(void *arg) {
-    (void)arg;
-    set_realtime("capture");
+// ------------------------------------------------------------------ a stepped route (MediaTek's older audio driver)
+//
+// MediaTek's older driver ("common_int": MT6765, 6761, 6762, 6771, 6739, 6763) has no mixer control for a single link
+// of the call's path: the phone's own call stream ("Voice_MD1") wires microphone -> modem and modem -> DAC inside the
+// kernel as it starts. The same kernels carry MediaTek's "USB phone call" stream, one PCM with both directions: its
+// capture side reads the modem's downlink, its playback side is put on the modem's uplink, and the control
+// "USB_Voice_UL_Select", set from "primary" to "usb" while that capture side is prepared, takes the phone's own
+// microphone off the uplink (mtk-soc-pcm-voice-usb.c). So this route is steps in an order, not a set of held controls:
+//   1. wait until the phone's own call stream is up and take its rate: the kernel sets the modem's interface up anew
+//      from the rate of OUR capture, so another rate than the call's would break the call (voice_up: how it is told)
+//   2. selector at "primary", open our capture and prepare it (the kernel links it to the modem's downlink there)
+//   3. selector to "usb": the microphone leaves the uplink, our playback memory takes its place
+//   4. open the playback side
+// and all of it again when the phone's own stream was closed and started anew (its start links the microphone again).
+// The selector is the control thread's to write (it owns the mixer and its crash breadcrumb): the capture thread asks
+// for a step through an eventfd and waits for the answer. Built 5 Dec 2026 from the kernel's source and a Doov R70's
+// inventory (MT6765, Android 14), with no such phone at hand: the call test decides.
+
+static const char *g_proc_asound = "/proc/asound";    // a test points this at files of its own
+static int g_step_fd = -1;
+static pthread_mutex_t g_step_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_step_cond;                    // on the monotonic clock (step_init)
+static int g_step_want = -1, g_step_answered, g_step_ok;
+// What the capture thread has set up, for the playback thread: the route is up, at which rate, and a number that grows
+// with every new set-up; and the playback thread's word that its stream is open (the capture closes after it).
+static volatile int g_step_ready, g_step_rate, g_step_gen, g_play_open;
+static volatile unsigned g_tot_steps;                 // set-ups this call
+
+static void step_init(void) {
+    pthread_condattr_t a;
+    pthread_condattr_init(&a);
+    pthread_condattr_setclock(&a, CLOCK_MONOTONIC);
+    pthread_cond_init(&g_step_cond, &a);
+    pthread_condattr_destroy(&a);
+    if (g_step_fd < 0) g_step_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    if (g_step_fd < 0) LOGE("eventfd: %s (no stepped routes)", strerror(errno));
+}
+
+int audio_step_fd(void) { return g_step_fd; }
+
+int audio_step_take(void) {
+    uint64_t n;
+    if (g_step_fd >= 0) (void)!read(g_step_fd, &n, sizeof(n));
+    pthread_mutex_lock(&g_step_lock);
+    int want = g_call_running && !g_step_answered ? g_step_want : -1;
+    pthread_mutex_unlock(&g_step_lock);
+    return want;
+}
+
+void audio_step_done(int ok) {
+    pthread_mutex_lock(&g_step_lock);
+    g_step_ok = ok;
+    g_step_answered = 1;
+    pthread_cond_broadcast(&g_step_cond);
+    pthread_mutex_unlock(&g_step_lock);
+}
+
+static void deadline_in(struct timespec *t, int ms) {
+    clock_gettime(CLOCK_MONOTONIC, t);
+    t->tv_nsec += (long)(ms % 1000) * 1000000L;
+    t->tv_sec += ms / 1000 + t->tv_nsec / 1000000000L;
+    t->tv_nsec %= 1000000000L;
+}
+
+// Capture thread: ask the control thread for a step and wait for its answer, a second at the longest; a call that
+// ends lets go at once (audio_call_end wakes this).
+static int step_ask(int step) {
+    if (g_step_fd < 0) return 0;
+    struct timespec until;
+    deadline_in(&until, 1000);
+    uint64_t one = 1;
+    pthread_mutex_lock(&g_step_lock);
+    g_step_want = step; g_step_answered = 0; g_step_ok = 0;
+    (void)!write(g_step_fd, &one, sizeof(one));
+    while (!g_step_answered && g_call_running)
+        if (pthread_cond_timedwait(&g_step_cond, &g_step_lock, &until) == ETIMEDOUT) break;
+    int ok = g_step_answered && g_step_ok;
+    g_step_want = -1;
+    pthread_mutex_unlock(&g_step_lock);
+    return ok;
+}
+
+// Playback thread: until the route is up, the call ends, or [ms] have passed.
+static void step_wait_ready(int ms) {
+    struct timespec until;
+    deadline_in(&until, ms);
+    pthread_mutex_lock(&g_step_lock);
+    while (!g_step_ready && g_call_running)
+        if (pthread_cond_timedwait(&g_step_cond, &g_step_lock, &until) == ETIMEDOUT) break;
+    pthread_mutex_unlock(&g_step_lock);
+}
+
+static int read_small(const char *path, char *buf, size_t n) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    ssize_t r = read(fd, buf, n - 1);
+    close(fd);
+    if (r < 0) return -1;
+    buf[r] = 0;
+    return (int)r;
+}
+
+// The phone's own call stream (its playback side), as the kernel's proc files tell it. 1: set up or running, with its
+// rate and, while it runs, the time of its start in ns (else 0); 0: closed, or opened and not set up yet; -1: the
+// kernel has no such files.
+static int voice_proc(int card, int dev, int *rate, long long *started) {
+    char path[128], buf[512];
+    *rate = 0; *started = 0;
+    snprintf(path, sizeof(path), "%s/card%d/pcm%dp/sub0/status", g_proc_asound, card, dev);
+    if (read_small(path, buf, sizeof(buf)) < 0) return -1;
+    const char *st = strstr(buf, "state:");
+    if (!st) return 0;                                  // "closed"
+    for (st += 6; *st == ' '; st++) ;
+    if (!strncmp(st, "OPEN", 4) || !strncmp(st, "SETUP", 5) || !strncmp(st, "DISCONNECTED", 12)) return 0;
+    if (!strncmp(st, "RUNNING", 7)) {
+        const char *t = strstr(buf, "trigger_time:");
+        long sec = 0, ns = 0;
+        if (t && sscanf(t + 13, " %ld.%ld", &sec, &ns) >= 1) *started = sec * 1000000000LL + ns;
+    }
+    snprintf(path, sizeof(path), "%s/card%d/pcm%dp/sub0/hw_params", g_proc_asound, card, dev);
+    if (read_small(path, buf, sizeof(buf)) < 0) return -1;
+    const char *r = strstr(buf, "rate:");
+    if (!r) return 0;
+    *rate = atoi(r + 5);
+    return *rate > 0;
+}
+
+// The same without those files: ALSA lets a second opener join a stream that is open (O_APPEND: no driver call is made
+// for it, at the open or at the close) and ask for its status. 1 / 0 as above; -1: it can't be asked this way.
+static int voice_attach(int card, int dev, long long *started) {
+    char path[64];
+    *started = 0;
+    snprintf(path, sizeof(path), "/dev/snd/pcmC%dD%dp", card, dev);
+    int fd = open(path, O_RDWR | O_APPEND | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return errno == EBADFD ? 0 : -1;        // EBADFD: nobody has it open
+    struct snd_pcm_status st;
+    memset(&st, 0, sizeof(st));
+    int r = ioctl(fd, SNDRV_PCM_IOCTL_STATUS, &st);
+    close(fd);
+    if (r < 0) return -1;
+    if (st.state == SNDRV_PCM_STATE_RUNNING) *started = (long long)st.trigger_tstamp.tv_sec * 1000000000LL + st.trigger_tstamp.tv_nsec;
+    return st.state == SNDRV_PCM_STATE_PREPARED || st.state == SNDRV_PCM_STATE_RUNNING || st.state == SNDRV_PCM_STATE_XRUN ||
+           st.state == SNDRV_PCM_STATE_DRAINING || st.state == SNDRV_PCM_STATE_PAUSED;
+}
+static int (*g_voice_attach)(int, int, long long *) = voice_attach;     // a test has its own
+
+// Is the phone's own call stream up, at which rate, and which of its starts is this? Asked by the capture thread only.
+//   - kernels up to 4.14 have a status and a hw_params file per stream: both answers, and the start's time
+//   - newer ones (Android 11 on: 4.19 without CONFIG_SND_VERBOSE_PROCFS; a Redmi 9A's and a Galaxy A12's have no
+//     such code) are asked through the stream itself (voice_attach); where even that fails, a stream found open at
+//     two looks in a row counts as up: the phone's audio software opens and starts it in one go. The rate then is
+//     what the codec was last set up for (the profile names its two rate controls): right at the stream's start,
+//     and whatever is set up after it changes it, so a set-up for a start we set up before keeps that one's rate.
+// 1: up, with its rate (0: not known) and its start (0: not running yet, or not told); 0: not up; -1: no way to tell.
+static int g_voice_by_proc;                 // the rate is the stream's own (from proc), not the codec's last
+static int g_voice_held_before;
+static long long g_voice_at;                // the start our last set-up was for, and its rate
+static int g_voice_rate;
+static int voice_up(int card, int dev, int *rate, long long *started) {
+    int up = voice_proc(card, dev, rate, started);
+    g_voice_by_proc = up >= 0;
+    if (up >= 0) return up;
+    int held = -1, codec = 0;
+    *rate = 0; *started = 0;
+    if (g_cfg.voice_look) g_cfg.voice_look(&held, &codec);
+    up = g_voice_attach(card, dev, started);
+    if (up < 0) {
+        if (held < 0) return -1;
+        up = held == 1 && g_voice_held_before;
+        g_voice_held_before = held == 1;
+    }
+    if (up != 1) return up;
+    *rate = *started && *started == g_voice_at && g_voice_rate ? g_voice_rate : codec;
+    return 1;
+}
+
+// The Opus rate for a stream of this rate: its own, or half of it for 32 kHz (which Opus has not: two samples become
+// one on the way in, one becomes two on the way out); 0 = a rate we can't run.
+static int opus_rate_for(int pcm_rate) { return opus_rate_ok(pcm_rate) ? pcm_rate : pcm_rate == 32000 ? 16000 : 0; }
+
+// Capture side of a stepped route: waits for the phone's own call stream, then steps 1 to 3 above. The opened and
+// prepared capture, with the stream's rate and the call stream's start it was set up on; NULL when the call ended
+// while waiting, or after STEP_TRIES set-ups that failed (an open/close storm on a phone's audio hardware is worse
+// than a call without our audio).
+#define STEP_TRIES 20
+static struct pcm *stepped_open(int *prate, long long *started) {
+    static const struct timespec look = { .tv_nsec = 50 * 1000 * 1000 }, again = { .tv_nsec = 500 * 1000 * 1000 };
+    struct timespec said = { 0 };
+    for (int tries = 0; g_call_running; ) {
+        int rate = 0;
+        long long at = 0;
+        int up = voice_up(g_cfg.card, g_cfg.voice_pcm, &rate, &at);
+        if (up != 1 || !opus_rate_for(rate)) {
+            if (log_throttle(&said, 10)) {
+                if (up < 0) LOGW("stepped route: the kernel doesn't tell of the phone's call stream (pcm %d): waiting", g_cfg.voice_pcm);
+                else if (up == 0) LOGI("stepped route: waiting for the phone's own call stream (pcm %d)", g_cfg.voice_pcm);
+                else if (rate == 0) LOGW("stepped route: the phone's call stream is up, its rate is not known: waiting");
+                else LOGW("stepped route: the phone's call stream runs at %d Hz, a rate we can't run: waiting", rate);
+            }
+            nanosleep(&look, NULL);
+            continue;
+        }
+        if (++tries > STEP_TRIES) { LOGE("stepped route: %d set-ups failed, giving up for this call", STEP_TRIES); return NULL; }
+        struct pcm *pcm = NULL;
+        const char *failed = NULL;
+        if (!step_ask(0)) failed = "the uplink selector was not put at the phone's microphone";
+        else if (!(pcm = open_pcm(g_cfg.capture_pcm, PCM_IN, (unsigned)rate, 2, (unsigned)rate / 100))) failed = "the capture side did not open";
+        else if (ta.prepare(pcm) != 0) failed = "the capture side did not prepare";
+        else if (!step_ask(1)) failed = "the uplink selector was not put at our stream";
+        if (!failed) {
+            *prate = rate; *started = at;
+            g_voice_at = at; g_voice_rate = rate;
+            pcm_hold(LIVE_CAP, pcm);
+            g_tot_steps++;
+            pthread_mutex_lock(&g_step_lock);
+            g_step_rate = rate; g_step_gen++; g_step_ready = 1;
+            pthread_cond_broadcast(&g_step_cond);
+            pthread_mutex_unlock(&g_step_lock);
+            LOGI("stepped route up (set-up %u of this call): pcm %d at the call stream's %d Hz (%s), microphone off the uplink",
+                 g_tot_steps, g_cfg.capture_pcm, rate, g_voice_by_proc ? "its own word" : "the codec's");
+            return pcm;
+        }
+        LOGW("stepped route: %s (try %d of %d)", failed, tries, STEP_TRIES);
+        if (pcm) ta.close(pcm);
+        if (g_call_running) nanosleep(&again, NULL);
+    }
+    return NULL;
+}
+
+// Capture thread, before it closes its capture: the playback side goes first (its memory is what the kernel has on
+// the modem's uplink), a quarter of a second at the longest (the playback loop looks every 10 ms).
+static void stepped_down(void) {
+    static const struct timespec tick = { .tv_nsec = 5 * 1000 * 1000 };
+    g_step_ready = 0;
+    for (int i = 0; i < 50 && g_play_open; i++) nanosleep(&tick, NULL);
+}
+
+// Playback side of a stepped route: once the capture thread has the route up, at its rate (step 4). NULL: the call ended.
+static struct pcm *stepped_play_open(int *prate, int *gen, int period48, unsigned periods) {
+    static const struct timespec again = { .tv_nsec = 500 * 1000 * 1000 };
+    while (g_call_running) {
+        if (!g_step_ready) { step_wait_ready(100); continue; }
+        int rate = g_step_rate, g = g_step_gen;
+        g_play_open = 1;
+        struct pcm *pcm = open_pcm_n(g_cfg.inject_pcm, PCM_OUT, (unsigned)rate, 2, (unsigned)(period48 * rate / 48000), periods);
+        if (pcm && g_step_ready && g == g_step_gen) { *prate = rate; *gen = g; return pcm_hold(LIVE_PLAY, pcm); }
+        if (pcm) ta.close(pcm);
+        g_play_open = 0;
+        if (!pcm && g_call_running) nanosleep(&again, NULL);
+    }
+    return NULL;
+}
+
+static OpusEncoder *encoder_new(int rate) {
     int err = 0;
-    // Rate and channels from the profile (Opus: 8/12/16/24/48 kHz); a stereo capture is mixed down to mono.
-    int crate = opus_rate_ok(g_cfg.capture_rate) ? g_cfg.capture_rate : CAP_RATE;
-    int cch = g_cfg.capture_channels == 2 ? 2 : 1;
-    pcm_negotiate(g_cfg.card, g_cfg.capture_pcm, 0, crate, cch, &crate, &cch);
-    const int cframe = crate / 100;                  // 10 ms
-    OpusEncoder *enc = opus_encoder_create(crate, 1, OPUS_APPLICATION_VOIP, &err);
+    OpusEncoder *enc = opus_encoder_create(rate, 1, OPUS_APPLICATION_VOIP, &err);
     if (!enc) { LOGE("opus encoder: %d", err); return NULL; }
     opus_encoder_ctl(enc, OPUS_SET_BITRATE(BITRATE));
     opus_encoder_ctl(enc, OPUS_SET_INBAND_FEC(1));
     opus_encoder_ctl(enc, OPUS_SET_PACKET_LOSS_PERC(LOSS_PERC));
     opus_encoder_ctl(enc, OPUS_SET_SIGNAL(OPUS_SIGNAL_VOICE));
+    return enc;
+}
 
-    struct pcm *pcm = pcm_hold(LIVE_CAP, open_pcm(g_cfg.capture_pcm, PCM_IN, (unsigned)crate, (unsigned)cch, (unsigned)cframe));
+static void *capture_main(void *arg) {
+    (void)arg;
+    set_realtime("capture");
+    // Rate and channels from the profile (Opus: 8/12/16/24/48 kHz); a stereo capture is mixed down to mono.
+    int crate = opus_rate_ok(g_cfg.capture_rate) ? g_cfg.capture_rate : CAP_RATE;
+    int cch = g_cfg.capture_channels == 2 ? 2 : 1;
+    int prate = 0;                                   // the PCM's own rate: the encoder's, or twice it (opus_rate_for)
+    long long vstart = 0;                            // stepped: the start of the phone's call stream ours was set up on
+    struct pcm *pcm = NULL;
+    if (g_cfg.stepped) {
+        cch = 2;
+        pcm = stepped_open(&prate, &vstart);
+        if (!pcm) return NULL;
+        crate = opus_rate_for(prate);
+    } else {
+        pcm_negotiate(g_cfg.card, g_cfg.capture_pcm, 0, crate, cch, &crate, &cch);
+        prate = crate;
+    }
+    int cframe = crate / 100;                        // 10 ms
+    OpusEncoder *enc = encoder_new(crate);
+    if (!enc) { if (pcm) { stepped_down(); pcm_release(LIVE_CAP, pcm); } return NULL; }
+    if (!pcm) pcm = pcm_hold(LIVE_CAP, open_pcm(g_cfg.capture_pcm, PCM_IN, (unsigned)prate, (unsigned)cch, (unsigned)prate / 100));
     if (!pcm) { opus_encoder_destroy(enc); return NULL; }
 
     int16_t pcmbuf[480 * 2];
@@ -496,6 +766,8 @@ static void *capture_main(void *arg) {
     // still stops a failing stream from storming the audio DSP (a storm rebooted the phone once).
     unsigned consecutive_err = 0;
     int capped = 0;                                               // the frame cap the encoder is set for
+    int half_last = 0;                                            // 32 kHz: the sample before this read's first
+    unsigned vlook = 0;                                           // stepped: reads since the last look at the call stream
     while (g_call_running) {
         int want = g_frame_max;
         if (want != capped) {
@@ -507,16 +779,30 @@ static void *capture_main(void *arg) {
             opus_encoder_ctl(enc, OPUS_SET_PACKET_LOSS_PERC(want ? 0 : LOSS_PERC));
             if (want) LOGI("audio: caller frames capped at %d bytes", want); else LOGI("audio: caller frames uncapped");
         }
+        if (!pcm && g_cfg.stepped) {
+            // The whole set-up again, once the phone's own stream is up (again); at another rate, another encoder
+            pcm = stepped_open(&prate, &vstart);
+            if (!pcm) break;
+            if (opus_rate_for(prate) != crate) {
+                OpusEncoder *e2 = encoder_new(opus_rate_for(prate));
+                if (!e2) break;
+                opus_encoder_destroy(enc);
+                enc = e2; crate = opus_rate_for(prate); cframe = crate / 100; capped = 0;
+            }
+            consecutive_err = 0; vlook = 0; half_last = 0;
+            prev_read.tv_sec = 0; prev_read.tv_nsec = 0;
+        }
         if (!pcm) {
             struct timespec slow = { .tv_nsec = 100 * 1000 * 1000 };
-            pcm = pcm_hold(LIVE_CAP, open_pcm(g_cfg.capture_pcm, PCM_IN, (unsigned)crate, (unsigned)cch, (unsigned)cframe));
+            pcm = pcm_hold(LIVE_CAP, open_pcm(g_cfg.capture_pcm, PCM_IN, (unsigned)prate, (unsigned)cch, (unsigned)prate / 100));
             if (!pcm) {
                 if (++consecutive_err >= CAP_MAX_ERRORS) { LOGE("capture: cannot reopen, giving up for this call"); break; }
                 nanosleep(&slow, NULL);
                 continue;
             }
         }
-        int got = ta.read(pcm, pcmbuf, (unsigned)(cframe * cch) * sizeof(int16_t)) == 0 ? cframe : -1;
+        const int pframe = prate / 100;       // 10 ms of the PCM: cframe, or twice it
+        int got = ta.read(pcm, pcmbuf, (unsigned)(pframe * cch) * sizeof(int16_t)) == 0 ? cframe : -1;
         if (got != cframe) {                  // error: don't encode a partial/garbage frame
             if (log_throttle(&err_log, 2)) LOGW("capture read failed: %s", ta.get_error(pcm));
             if (++consecutive_err >= CAP_MAX_ERRORS) {
@@ -534,9 +820,11 @@ static void *capture_main(void *arg) {
             seq += CAP_FRAMES_PER_READ;
             if (consecutive_err == 1) continue;
             // Repeated faults: reopen the stream (fresh hw params).
+            if (g_cfg.stepped) stepped_down();          // a stepped route: all its steps again, at the top of the loop
             pcm_release(LIVE_CAP, pcm);
             nanosleep(&backoff, NULL);
-            pcm = pcm_hold(LIVE_CAP, open_pcm(g_cfg.capture_pcm, PCM_IN, (unsigned)crate, (unsigned)cch, (unsigned)cframe));
+            pcm = g_cfg.stepped ? NULL
+                : pcm_hold(LIVE_CAP, open_pcm(g_cfg.capture_pcm, PCM_IN, (unsigned)prate, (unsigned)cch, (unsigned)prate / 100));
             continue;                                   // NULL pcm is retried at the top of the loop
         }
         consecutive_err = 0;
@@ -546,7 +834,38 @@ static void *capture_main(void *arg) {
             g_tot_capms = (unsigned)(cap_ns / 1000000ull);
         }
         prev_read = read_at;
-        if (cch == 2) for (int i = 0; i < cframe; i++) pcmbuf[i] = (int16_t)(((int)pcmbuf[2 * i] + pcmbuf[2 * i + 1]) / 2);
+        if (g_cfg.stepped) {
+            // Both channels carry the modem's one downlink channel: the left one
+            for (int i = 0; i < pframe; i++) pcmbuf[i] = pcmbuf[2 * i];
+            // The phone's own call stream, twice a second: gone, at another rate, or started anew (the kernel has put
+            // the microphone back on the uplink then) means our streams close and the steps are taken again
+            if (++vlook >= 50) {
+                vlook = 0;
+                int r2 = 0;
+                long long at2 = 0;
+                int up = voice_up(g_cfg.card, g_cfg.voice_pcm, &r2, &at2);
+                if (up == 1 && !vstart) vstart = at2;
+                // Its rate only where the stream itself tells it: the codec's last one is any stream's by now
+                const int rate_changed = up == 1 && g_voice_by_proc && r2 != prate;
+                if (up == 0 || rate_changed || (up == 1 && at2 && at2 != vstart)) {
+                    LOGW("stepped route: the phone's call stream %s: our streams close", up == 0 ? "is gone" : rate_changed ? "changed its rate" : "was started anew");
+                    stepped_down();
+                    pcm_release(LIVE_CAP, pcm);
+                    pcm = NULL;
+                    continue;
+                }
+            }
+        } else if (cch == 2) for (int i = 0; i < cframe; i++) pcmbuf[i] = (int16_t)(((int)pcmbuf[2 * i] + pcmbuf[2 * i + 1]) / 2);
+        if (pframe == 2 * cframe) {
+            // 32 kHz to the encoder's 16: each sample kept with half of its two neighbours (in place: what is written
+            // lies behind what is still read)
+            const int last = pcmbuf[pframe - 1];
+            for (int i = 0; i < cframe; i++) {
+                const int before = i ? pcmbuf[2 * i - 1] : half_last;
+                pcmbuf[i] = (int16_t)((before + 2 * (int)pcmbuf[2 * i] + pcmbuf[2 * i + 1]) / 4);
+            }
+            half_last = last;
+        }
         int rpeak = 0;
         for (int i = 0; i < cframe; i++) { int a = pcmbuf[i] < 0 ? -pcmbuf[i] : pcmbuf[i]; if (a > rpeak) rpeak = a; }
         if (rpeak > g_st_peak) g_st_peak = rpeak;
@@ -582,6 +901,7 @@ static void *capture_main(void *arg) {
             frames = 0; t0 = now;
         }
     }
+    if (g_cfg.stepped) stepped_down();
     if (pcm) pcm_release(LIVE_CAP, pcm);
     opus_encoder_destroy(enc);
     return NULL;
@@ -597,14 +917,23 @@ static void *playback_main(void *arg) {
     const int want = opus_rate_ok(g_cfg.inject_rate) ? g_cfg.inject_rate : DEC_RATE;
     if (want != g_cfg.inject_rate) LOGW("inject rate %d isn't an Opus rate: playing at %d", g_cfg.inject_rate, want);
     int drate = want, ich = g_cfg.inject_channels == 2 ? 2 : 1;
-    pcm_negotiate(g_cfg.card, g_cfg.inject_pcm, 1, want, ich, &drate, &ich);
+    int base = g_play_period;                          // TUNE periods are given in 48 kHz frames
+    int prate = 0, gen = 0;                            // the PCM's own rate (the decoder's, or twice it); stepped: the set-up
+    struct pcm *pcm = NULL;
+    if (g_cfg.stepped) {
+        ich = 2;
+        pcm = stepped_play_open(&prate, &gen, base, 2);
+        if (!pcm) return NULL;
+        drate = opus_rate_for(prate);
+    } else {
+        pcm_negotiate(g_cfg.card, g_cfg.inject_pcm, 1, want, ich, &drate, &ich);
+    }
     int dframe = drate / 100;
     OpusDecoder *dec = opus_decoder_create(drate, 1, &err);
-    if (!dec) { LOGE("opus decoder: %d", err); return NULL; }
+    if (!dec) { LOGE("opus decoder: %d", err); pcm_release(LIVE_PLAY, pcm); g_play_open = 0; return NULL; }
 
-    int base = g_play_period;                          // TUNE periods are given in 48 kHz frames
-    int period = base * drate / 48000;
-    struct pcm *pcm = pcm_hold(LIVE_PLAY, open_pcm(g_cfg.inject_pcm, PCM_OUT, (unsigned)drate, (unsigned)ich, (unsigned)period));
+    int period = base * (g_cfg.stepped ? prate : drate) / 48000;
+    if (!g_cfg.stepped) pcm = pcm_hold(LIVE_PLAY, open_pcm(g_cfg.inject_pcm, PCM_OUT, (unsigned)drate, (unsigned)ich, (unsigned)period));
     for (int tries = 1; !pcm && g_call_running; tries++) {     // the voice path may not be up yet: retry, don't give up
         // Quick at first (audio must start as the call connects), then easing off: a voice path that never opens
         // must not be hit 5 times a second for a whole call (an open/close storm on the audio DSP rebooted a phone).
@@ -621,7 +950,9 @@ static void *playback_main(void *arg) {
         if (pcm) LOGI("inject PCM opened after %d tries", tries + 1);
     }
     if (!pcm) { opus_decoder_destroy(dec); return NULL; }
+    if (!g_cfg.stepped) prate = drate;
     jb_reset();                                         // packets queued while the voice path wasn't up are stale
+    int up_prev = 0;                                    // 32 kHz: the sample before this frame's first
 
     int16_t mono[480];
     int16_t out[480 * 2];
@@ -633,15 +964,32 @@ static void *playback_main(void *arg) {
     struct timespec wbackoff = { .tv_nsec = 10 * 1000 * 1000 };
 
     while (g_call_running) {
+        if (g_cfg.stepped && (!g_step_ready || g_step_gen != gen)) {
+            // The capture thread is taking the route down (or has set it up anew): this side closes first and comes
+            // back with the next set-up, at its rate
+            pcm_release(LIVE_PLAY, pcm);
+            g_play_open = 0;
+            pcm = stepped_play_open(&prate, &gen, base, periods);
+            if (!pcm) break;
+            if (opus_rate_for(prate) != drate) {
+                OpusDecoder *d2 = opus_decoder_create(opus_rate_for(prate), 1, &err);
+                if (!d2) break;
+                opus_decoder_destroy(dec);
+                dec = d2; drate = opus_rate_for(prate); dframe = drate / 100;
+            }
+            period = base * prate / 48000;
+            up_prev = 0;
+            jb_reset();
+        }
         if (base != g_play_period) {                    // TUNE changed the period: reopen with the new size
             pcm_release(LIVE_PLAY, pcm);
             base = g_play_period;
-            period = base * drate / 48000;
-            pcm = pcm_hold(LIVE_PLAY, open_pcm_n(g_cfg.inject_pcm, PCM_OUT, (unsigned)drate, (unsigned)ich, (unsigned)period, periods));
+            period = base * prate / 48000;
+            pcm = pcm_hold(LIVE_PLAY, open_pcm_n(g_cfg.inject_pcm, PCM_OUT, (unsigned)prate, (unsigned)ich, (unsigned)period, periods));
             LOGI("inject PCM reopened with %d-frame periods: %s", period, pcm ? "ok" : "FAILED");
             if (!pcm) {                                 // fall back to the proven 10 ms
-                g_play_period = base = 480; period = dframe;
-                pcm = pcm_hold(LIVE_PLAY, open_pcm(g_cfg.inject_pcm, PCM_OUT, (unsigned)drate, (unsigned)ich, (unsigned)dframe));
+                g_play_period = base = 480; period = prate / 100;
+                pcm = pcm_hold(LIVE_PLAY, open_pcm(g_cfg.inject_pcm, PCM_OUT, (unsigned)prate, (unsigned)ich, (unsigned)period));
                 if (!pcm) break;
             }
         }
@@ -666,7 +1014,17 @@ static void *playback_main(void *arg) {
         g_tot_played++;
         { pthread_mutex_lock(&g_jb_lock); int d = jb_depth();
           if (g_jb_playing && d > (int)g_st_depth_max) g_st_depth_max = (unsigned)d; pthread_mutex_unlock(&g_jb_lock); }
-        if (ich == 2) {
+        if (prate == 2 * drate) {
+            // The decoder's 16 kHz to the stream's 32, both channels: each sample, and before it the one halfway
+            // from the sample before
+            for (int i = 0; i < samples; i++) {
+                const int16_t half = (int16_t)((up_prev + mono[i]) / 2);
+                out[4 * i] = out[4 * i + 1] = half;
+                out[4 * i + 2] = out[4 * i + 3] = mono[i];
+                up_prev = mono[i];
+            }
+            if (ta.write(pcm, out, (unsigned)samples * 4 * sizeof(int16_t)) != 0) { if (log_throttle(&werr_log, 2)) LOGW("inject write: %s", ta.get_error(pcm)); ta.prepare(pcm); nanosleep(&wbackoff, NULL); }
+        } else if (ich == 2) {
             for (int i = 0; i < samples; i++) { out[2 * i] = mono[i]; out[2 * i + 1] = mono[i]; }
             if (ta.write(pcm, out, (unsigned)samples * 2 * sizeof(int16_t)) != 0) { if (log_throttle(&werr_log, 2)) LOGW("inject write: %s", ta.get_error(pcm)); ta.prepare(pcm); nanosleep(&wbackoff, NULL); }
         } else {
@@ -683,7 +1041,7 @@ static void *playback_main(void *arg) {
                 if (periods < 4) periods++;
                 LOGW("inject stream running at %.0f frames/s: reopening with %u periods", 100 / secs, periods);
                 pcm_release(LIVE_PLAY, pcm);
-                pcm = pcm_hold(LIVE_PLAY, open_pcm_n(g_cfg.inject_pcm, PCM_OUT, (unsigned)drate, (unsigned)ich,
+                pcm = pcm_hold(LIVE_PLAY, open_pcm_n(g_cfg.inject_pcm, PCM_OUT, (unsigned)prate, (unsigned)ich,
                                  (unsigned)period, periods));
                 g_st_reopen++;
                 slow_windows = 0;
@@ -700,6 +1058,7 @@ static void *playback_main(void *arg) {
         }
     }
     pcm_release(LIVE_PLAY, pcm);
+    g_play_open = 0;
     opus_decoder_destroy(dec);
     return NULL;
 }
@@ -708,6 +1067,7 @@ static void *playback_main(void *arg) {
 
 void audio_init(int allowed_uid) {
     g_allowed_uid = allowed_uid;
+    step_init();
     if (pthread_create(&g_io_t, NULL, io_main, NULL) == 0) g_io_started = 1;
     else LOGE("audio io thread: %s", strerror(errno));
 }
@@ -732,9 +1092,11 @@ void audio_tune_get(char *buf, size_t n) {
 }
 
 void audio_totals(char *buf, size_t n) {
-    snprintf(buf, n, "cap=%u voiced=%u sent=%u played=%u peak=%d txdrop=%u noclient=%u recv=%u plc=%u starved=%u live=%u capms=%u caperr=%u",
+    int w = snprintf(buf, n, "cap=%u voiced=%u sent=%u played=%u peak=%d txdrop=%u noclient=%u recv=%u plc=%u starved=%u live=%u capms=%u caperr=%u",
              g_tot_cap, g_tot_voiced, g_tot_sent, g_tot_played, g_tot_peak,
              g_tot_txdrop, g_tot_noclient, g_tot_recv, g_tot_plc, g_tot_starved, g_tot_live, g_tot_capms, g_tot_caperr);
+    // A stepped route: its set-ups this call (0: the phone's own call stream never came up, or no set-up worked) and the rate
+    if (g_cfg.stepped && w > 0 && (size_t)w < n) snprintf(buf + w, n - (size_t)w, " steps=%u vrate=%d", g_tot_steps, g_step_rate);
 }
 
 void audio_call_begin(const audio_cfg_t *cfg) {
@@ -744,6 +1106,8 @@ void audio_call_begin(const audio_cfg_t *cfg) {
     g_tot_peak = 0;
     if (g_call_running) audio_call_end();
     g_cfg = *cfg;
+    g_step_ready = 0; g_step_rate = 0; g_play_open = 0; g_tot_steps = 0;
+    g_voice_held_before = 0; g_voice_at = 0; g_voice_rate = 0;
     jb_reset();
     g_call_running = 1;
     g_cap_started = pthread_create(&g_cap_t, NULL, capture_main, NULL) == 0;
@@ -756,10 +1120,14 @@ void audio_call_begin(const audio_cfg_t *cfg) {
 void audio_call_end(void) {
     if (!g_call_running) return;
     g_call_running = 0;
+    pthread_mutex_lock(&g_step_lock);       // a thread waiting for a step, or for the route to come up, returns now
+    pthread_cond_broadcast(&g_step_cond);
+    pthread_mutex_unlock(&g_step_lock);
     pcm_wake_all();                         // a read/write blocked on a stopped voice path returns now
     if (g_cap_started) pthread_join(g_cap_t, NULL);
     if (g_play_started) pthread_join(g_play_t, NULL);
     g_cap_started = g_play_started = 0;
+    g_step_ready = 0;
     char t[320];
     audio_totals(t, sizeof(t));            // what flowed each way, for every call (diagnosis without a client)
     LOGI("audio call end: %s", t);

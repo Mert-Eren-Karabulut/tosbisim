@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Run the daemon's control tests (test/controls_test.c) on an Android device over adb: ./test.sh [adb serial].
-# Any phone or emulator will do: no root, no sound card; nothing is installed and the binary is removed again.
+# Run the daemon's tests (test/controls_test.c, test/stepped_test.c) on an Android device over adb: ./test.sh [adb serial].
+# Any phone or emulator will do: no root, no sound card; nothing is installed and the binaries are removed again.
 set -eu
 cd "$(dirname "$0")"
 ADB="${ADB:-$HOME/Library/Android/sdk/platform-tools/adb}"
@@ -17,6 +17,11 @@ NINJA="$(dirname "$CMAKE")/ninja"
 "$CMAKE" -S . -B "build/$ABI" -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
   -DANDROID_ABI="$ABI" -DANDROID_PLATFORM=29 -DCMAKE_MAKE_PROGRAM="$NINJA" >/dev/null
-out=$("$CMAKE" --build "build/$ABI" --target controls_test 2>&1) || { echo "$out" | grep -E "error|Error"; echo "BUILD FAILED"; exit 1; }
-"$ADB" $S push "build/$ABI/controls_test" /data/local/tmp/controls_test >/dev/null
-"$ADB" $S shell 'chmod 755 /data/local/tmp/controls_test; cd /data/local/tmp; ./controls_test; r=$?; rm -f controls_test; exit $r'
+out=$("$CMAKE" --build "build/$ABI" --target controls_test stepped_test 2>&1) || { echo "$out" | grep -E "error|Error"; echo "BUILD FAILED"; exit 1; }
+r=0
+for t in controls_test stepped_test; do
+  echo "== $t"
+  "$ADB" $S push "build/$ABI/$t" "/data/local/tmp/$t" >/dev/null
+  "$ADB" $S shell "chmod 755 /data/local/tmp/$t; cd /data/local/tmp; ./$t; r=\$?; rm -rf $t tosbisim-steptest; exit \$r" || r=1
+done
+exit $r

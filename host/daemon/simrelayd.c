@@ -23,6 +23,11 @@
 //                                                   withholds TetheredClient details without NETWORK_SETTINGS)
 //   SET keys: capture, rec_config, inject.1, inject.2, mute.tx, mute.rx, mute.vsid, mute.ramp,
 //             voice.pcm.1, voice.pcm.2 (the two voice sessions' own PCMs, -1 = not known: see follow_session)
+//             uplink.select <control> (a stepped route's selector, see audio.c; "-" = none), watch <ms> (held
+//             controls are read back that often during a call: for a driver that tells of no change, 0 = never),
+//             call.rest <control> (a call control whose value at rest is the one we hold: see restore_calls),
+//             voice.rate.play / voice.rate.rec <control> (the codec's own word on the rate it was last set up for,
+//             playback and recording: a stepped route's rate on a kernel that tells no stream's; "-" = none)
 //   HAS <control>  -> OK count=n [items=a|b|c] | ERR   (auto profiles: a control on this card, an enum's options)
 //   TUNE [p k per] -> OK prime= keep= period=   (jitter-buffer frames, inject PCM period; live)
 //   FRAME_MAX <n>  -> OK | ERR   (each 10 ms frame of the caller's audio at most n bytes, 0 = no cap; until the next
@@ -78,6 +83,9 @@ typedef struct {
     int have_orig;
     int write_only;            // device mutes: no get handler, reads back -1, restore = unmute
     int linger;                // the host's own output silence: held past the call's end, until QUIET_END
+    int rest;                  // our value is the control's value at rest: given back only to a call that still runs
+    long long seen[MAX_VALUES]; // the last value someone else put there while we held it (rest controls)
+    int have_seen;
     int enumerated;            // ENUM controls use value.enumerated.item, not value.integer.value
     struct timespec last_write;
     struct snd_ctl_elem_info info;   // type, count and range: every write is checked against it
@@ -103,6 +111,8 @@ static int g_call = 0, g_session = 0;
 // playing it (a Poco X3 NFC, 30 Nov 2026). Ends with QUIET_END, a new call, the client going away or our exit.
 static int g_quiet = 0;
 static int g_asked = 0;               // the session CALL_START named; g_session is the one in use (see follow_session)
+static int g_stepped = 0;             // this call's route is a stepped one (audio.c): its selector is ours to put back
+static struct timespec g_watch_at;    // the next look at the held controls (p.watch_ms)
 static struct timespec g_follow_until; // until then the main loop looks by itself for the phone's voice session
 static unsigned g_remutes = 0;        // device-mute re-asserts this call (see drain_ctl_events)
 static volatile sig_atomic_t g_stop = 0;
@@ -113,6 +123,9 @@ static struct {
     long long vsid, ramp;
     int capture_pcm, capture_rate, capture_channels, inject_pcm, inject_rate, inject_channels, loopback;
     int voice_pcm[2];
+    char select[NAME_LEN];     // a stepped route's uplink selector ("" = the route is not a stepped one)
+    char rate_play[NAME_LEN], rate_rec[NAME_LEN];   // the codec's last playback / recording rate, as controls
+    int watch_ms;              // held controls are read back this often during a call (0 = at control events only)
 } p = { .voice_pcm = { -1, -1 }, .capture_rate = 16000, .capture_channels = 1, .mute_tx = "Voice Tx Device Mute", .mute_rx = "Voice Rx Device Mute",
         .vsid = 4294967295LL /* ALL_SESSION_VSID */, .ramp = 20,
         .capture_pcm = 0, .inject_pcm = 0 /* every profile sets inject.pcm */, .inject_rate = 48000, .inject_channels = 2 };
@@ -450,7 +463,7 @@ static managed_t *manage(const char *name, const long long *want, int n, int wri
 // "SET call <control name>=<v1>[,<v2>...]": set during a call, restored after. How a non-Qualcomm platform (MediaTek,
 // Exynos) routes call audio is then data in its profile, not code.
 #define MAX_CALL_CONTROLS MAX_MANAGED
-static struct { char name[NAME_LEN]; long long v[MAX_VALUES]; int n; int quiet; } g_cc[MAX_CALL_CONTROLS];
+static struct { char name[NAME_LEN]; long long v[MAX_VALUES]; int n; int quiet; int rest; } g_cc[MAX_CALL_CONTROLS];
 static int g_ncc = 0;
 static int call_control_add(const char *spec) {
     const char *eq = strrchr(spec, '=');
@@ -461,6 +474,7 @@ static int call_control_add(const char *spec) {
     memcpy(g_cc[g_ncc].name, spec, len);
     g_cc[g_ncc].name[len] = 0;
     g_cc[g_ncc].quiet = 0;
+    g_cc[g_ncc].rest = 0;
     int n = 0;
     for (const char *q = eq + 1; *q; ) {
         char *end;
@@ -480,6 +494,18 @@ static int call_control_add(const char *spec) {
 static int call_control_quiet(const char *name) {
     for (int i = 0; i < g_ncc; i++)
         if (strcmp(g_cc[i].name, name) == 0) { g_cc[i].quiet = 1; return 0; }
+    return -1;
+}
+
+// "SET call.rest <control name>": that call control's value at rest is the one we hold (an amplifier's switch, off).
+// What it read when the call took it may be the phone's own audio software's "on" for this very call: put back after
+// the call, when that software has switched its path off and believes the amplifier off, it would leave the
+// amplifier on until the next call (its own "off" was no change to a switch we already held off). So such a control
+// is given back only while the phone's own call stream is still up, and then with the last value someone else put
+// there. Sent after the control's "SET call" line.
+static int call_control_rest(const char *name) {
+    for (int i = 0; i < g_ncc; i++)
+        if (strcmp(g_cc[i].name, name) == 0) { g_cc[i].rest = 1; return 0; }
     return -1;
 }
 
@@ -507,7 +533,9 @@ static int silence_add(const char *spec) {
 // profile's call controls in call state until reboot (audit, 20 Oct 2026). Written when a call applies them, removed
 // when they are restored; found at start (same boot only), they are put back. One control per line,
 // "<name>\t<v1>,<v2>...", after a "boot <id>" line; a line without its newline (cut short) is ignored.
+#ifndef CALL_ORIG                 // a test keeps its own
 #define CALL_ORIG "/data/adb/tosbisim/call-originals"
+#endif
 
 static void call_orig_save(void) {
     FILE *f = fopen(CALL_ORIG ".tmp", "we");
@@ -516,7 +544,7 @@ static void call_orig_save(void) {
     int n = 0;
     for (int i = 0; i < g_nm; i++) {
         managed_t *m = &g_m[i];
-        if (m->write_only || !m->have_orig) continue;
+        if (m->write_only || !m->have_orig || m->rest) continue;   // a rest control stays at our value (call_control_rest)
         unsigned c = m->count < MAX_VALUES ? m->count : MAX_VALUES;
         fprintf(f, "%s\t", m->name);
         for (unsigned k = 0; k < c; k++)
@@ -571,9 +599,56 @@ static void call_orig_restore(void) {
     unlink(CALL_ORIG);
 }
 
+static int pcm_held(int device);
+
+// A stepped route's uplink selector, by its item's number; 1 = written.
+static int select_write(long long item) {
+    struct snd_ctl_elem_info info;
+    if (!*p.select || ctl_info(p.select, &info) < 0) return 0;
+    managed_t tmp = { .numid = info.id.numid, .info = info, .count = info.count,
+                      .enumerated = info.type == SNDRV_CTL_ELEM_TYPE_ENUMERATED };
+    strncpy(tmp.name, p.select, NAME_LEN - 1);
+    return ctl_write(&tmp, &item, 1) == 0;
+}
+
+// A stepped route's pump asks (from its own threads; reads only): is the phone's call PCM open, and what rate was the
+// codec last set up for? Both of the codec's rates are set as a stream is prepared, the phone's call stream being
+// two (playback and recording, at the call's rate): where they agree that is the rate; where another stream has
+// changed one since, the one that is a telephone rate.
+static void voice_look(int *held, int *rate) {
+    *held = pcm_held(p.voice_pcm[0]);
+    *rate = 0;
+    long long r[2] = { 0, 0 };
+    const char *names[2] = { p.rate_play, p.rate_rec };
+    for (int i = 0; i < 2; i++) {
+        struct snd_ctl_elem_info info;
+        if (!*names[i] || ctl_info(names[i], &info) < 0 || info.type != SNDRV_CTL_ELEM_TYPE_INTEGER) continue;
+        if (ctl_read_t(info.id.numid, &r[i], 1, 0) < 0) r[i] = 0;
+    }
+    int phone[2] = { r[0] == 8000 || r[0] == 16000 || r[0] == 32000, r[1] == 8000 || r[1] == 16000 || r[1] == 32000 };
+    if (r[0] > 0 && r[0] == r[1]) *rate = (int)r[0];
+    else if (phone[0]) *rate = (int)r[0];
+    else if (phone[1]) *rate = (int)r[1];
+}
+
+// A managed control's own value again. A rest control (call_control_rest) only for a call that still runs.
+static void give_back(managed_t *m, const char *why) {
+    if (!m->rest) { ctl_restore(m); LOGI("restored '%s' (%s)", m->name, why); return; }
+    if (pcm_held(p.voice_pcm[0]) != 1) { LOGI("'%s' stays at our value: the phone's call audio is over (%s)", m->name, why); return; }
+    if (m->have_seen) ctl_write(m, m->seen, m->nwant);
+    else ctl_restore(m);
+    LOGI("restored '%s' for the call that still runs (%s)", m->name, why);
+}
+
 // [keep_quiet]: the controls that keep the host's own outputs silent stay held and managed (see g_quiet).
 static void restore_calls(const char *why, int keep_quiet) {
     audio_call_end();
+    if (g_stepped) {
+        // Our streams are closed: the selector back at the phone's own microphone, for a USB headset's call some day
+        // (the kernel acts on this control only while that capture stream is prepared)
+        select_write(0);
+        g_stepped = 0;
+    }
     int kept = 0;
     // Last to first: a control managed twice (a call control naming a route control too) ends at its first original
     for (int i = g_nm - 1; i >= 0; i--) {
@@ -582,10 +657,10 @@ static void restore_calls(const char *why, int keep_quiet) {
         if (m->write_only) {
             long long off[3] = { 0, p.vsid, p.ramp };
             ctl_write(m, off, 3);
+            LOGI("restored '%s' (%s)", m->name, why);
         } else {
-            ctl_restore(m);
+            give_back(m, why);
         }
-        LOGI("restored '%s' (%s)", m->name, why);
     }
     if (kept) {
         int k = 0;
@@ -646,8 +721,7 @@ static int live_session(void) {
 static void unmanage(const char *name, const char *why) {
     for (int i = 0; i < g_nm; i++) {
         if (strcmp(g_m[i].name, name) != 0) continue;
-        if (!g_m[i].write_only) ctl_restore(&g_m[i]);
-        LOGI("restored '%s' (%s)", name, why);
+        if (!g_m[i].write_only) give_back(&g_m[i], why);
         memmove(&g_m[i], &g_m[i + 1], sizeof(managed_t) * (size_t)(g_nm - i - 1));
         g_nm--;
         return;
@@ -710,7 +784,13 @@ static int call_start(int session) {
         int twice = 0;
         for (int k = 0; k < g_nm - 1 && !twice; k++) twice = g_m[k].numid == m->numid;
         m->linger = g_cc[i].quiet && !twice;
+        m->rest = g_cc[i].rest && !twice;
     }
+    // A stepped route (audio.c): the selector starts at the phone's own microphone; the pump asks for the rest
+    g_stepped = *p.select && p.voice_pcm[0] >= 0;
+    if (*p.select && !g_stepped) LOGE("a stepped route without the phone's call PCM (voice.pcm.1): no call audio");
+    if (g_stepped && !select_write(0)) LOGW("uplink selector '%s' not written", p.select);
+    clock_gettime(CLOCK_MONOTONIC, &g_watch_at);
     g_call = 1;
     g_quiet = 0;
     g_session = session;
@@ -723,8 +803,9 @@ static int call_start(int session) {
     }
     audio_cfg_t ac = { .card = g_card, .capture_pcm = p.capture_pcm, .capture_rate = p.capture_rate,
                        .capture_channels = p.capture_channels, .inject_pcm = p.inject_pcm,
-                       .inject_rate = p.inject_rate, .inject_channels = p.inject_channels, .loopback = p.loopback };
-    audio_call_begin(&ac);
+                       .inject_rate = p.inject_rate, .inject_channels = p.inject_channels, .loopback = p.loopback,
+                       .voice_pcm = p.voice_pcm[0], .stepped = g_stepped, .voice_look = voice_look };
+    if (!*p.select || g_stepped) audio_call_begin(&ac);
     call_orig_save();                            // after the audio starts: the file's fsync must not delay it
     LOGI("CALL_START session=%d%s: %d controls applied", session, session != g_asked ? " (asked for the other)" : "", applied);
     return applied;
@@ -754,7 +835,9 @@ static void reapply_in(managed_t *list, int count, unsigned numid) {
             // Read back and compare, at any time: a HAL write right after ours (call start) must not slip through.
             long long cur[MAX_VALUES] = { 0 };
             // Against what the control reads as with our value in it, which is not always our value (learn_held).
-            if (ctl_read_t(numid, cur, m->count, m->enumerated) == 0 && memcmp(cur, m->held, sizeof(long long) * m->nwant) == 0) continue;
+            int read_ok = ctl_read_t(numid, cur, m->count, m->enumerated) == 0;
+            if (read_ok && memcmp(cur, m->held, sizeof(long long) * m->nwant) == 0) continue;
+            if (read_ok && m->rest) { memcpy(m->seen, cur, sizeof(m->seen)); m->have_seen = 1; }
         }
         // Budget: 5 re-applies a second. A driver that normalises our value, or another writer that insists, would
         // otherwise keep the daemon re-writing for ever and starve everything else (audit, 19 Oct).
@@ -786,6 +869,22 @@ static void reassert_device_mutes(void) {
     if (g_remutes++ < 20 || g_remutes % 100 == 0) LOGI("device mutes re-asserted after a route change (#%u)", g_remutes);
 }
 
+// Every held control of the call read back, and put right where someone else changed it (the budget of any re-apply).
+static void look_at_held(void) {
+    for (int i = 0; i < g_nm; i++) if (!g_m[i].write_only) reapply_in(g_m, g_nm, g_m[i].numid);
+}
+
+// A stepped route's pump asks for its selector (audio.c). After the second step the phone's own call path is up: its
+// outputs were switched on around now, so the held controls are looked at right away.
+static void on_step(void) {
+    int step = audio_step_take();
+    if (step < 0) return;
+    int ok = g_call && g_stepped && select_write(step);
+    audio_step_done(ok);
+    LOGI("uplink selector '%s' -> %s: %s", p.select, step ? "our stream" : "the phone's microphone", ok ? "ok" : "NOT written");
+    if (ok && step == 1) look_at_held();
+}
+
 static void drain_ctl_events(void) {
     struct snd_ctl_event ev;
     int route_changed = 0;
@@ -802,7 +901,7 @@ static void drain_ctl_events(void) {
         // The call's held controls too, by reading them back: not every driver tells of a write to its own control
         // (an amplifier's volume set anew by the phone's audio service as it switches a path on came with no event,
         // so the value held for the call was gone and nothing here knew). The same budget as any re-apply.
-        for (int i = 0; i < g_nm; i++) if (!g_m[i].write_only) reapply_in(g_m, g_nm, g_m[i].numid);
+        look_at_held();
     }
     follow_session();
 }
@@ -892,6 +991,21 @@ static int set_key(const char *key, const char *val) {
     if (strcmp(key, "capture.channels") == 0) { p.capture_channels = atoi(val); return 0; }
     if (strcmp(key, "call") == 0) return call_control_add(val);
     if (strcmp(key, "call.quiet") == 0) return call_control_quiet(val);
+    if (strcmp(key, "call.rest") == 0) return call_control_rest(val);
+    if (strcmp(key, "uplink.select") == 0) {
+        if (strcmp(val, "-") == 0) { p.select[0] = 0; return 0; }
+        if (strlen(val) >= NAME_LEN) return -1;
+        strcpy(p.select, val);
+        return 0;
+    }
+    if (strcmp(key, "voice.rate.play") == 0 || strcmp(key, "voice.rate.rec") == 0) {
+        char *dst = key[11] == 'p' ? p.rate_play : p.rate_rec;
+        if (strcmp(val, "-") == 0) { dst[0] = 0; return 0; }
+        if (strlen(val) >= NAME_LEN) return -1;
+        strcpy(dst, val);
+        return 0;
+    }
+    if (strcmp(key, "watch") == 0) { int ms = atoi(val); p.watch_ms = ms <= 0 ? 0 : ms < 50 ? 50 : ms; return 0; }
     if (strcmp(key, "call.clear") == 0) { g_ncc = 0; return 0; }
     if (strcmp(key, "inject.rate") == 0) { p.inject_rate = atoi(val); return 0; }
     if (strcmp(key, "inject.channels") == 0) { p.inject_channels = atoi(val); return 0; }
@@ -1102,6 +1216,8 @@ static int mixer_open(int card_given) {
     return 0;
 }
 
+#define FIXED_FDS 6             // the main loop's own descriptors, ahead of the key devices
+
 int main(int argc, char **argv) {
     int card_given = 0;
     for (int i = 1; i < argc; i++) {
@@ -1177,12 +1293,12 @@ int main(int argc, char **argv) {
                 }
             }
         }
-        struct pollfd fds[5 + BOX_MAX_KEYDEVS] = {
+        struct pollfd fds[FIXED_FDS + BOX_MAX_KEYDEVS] = {
             { .fd = ls, .events = POLLIN }, { .fd = g_ctl, .events = POLLIN }, { .fd = conns[0].fd, .events = POLLIN },
-            { .fd = uev, .events = POLLIN }, { .fd = conns[1].fd, .events = POLLIN },
+            { .fd = uev, .events = POLLIN }, { .fd = conns[1].fd, .events = POLLIN }, { .fd = audio_step_fd(), .events = POLLIN },
         };
         int nk = box_key_count();
-        for (int i = 0; i < nk; i++) fds[5 + i] = (struct pollfd){ .fd = box_key_fd(i), .events = POLLIN };
+        for (int i = 0; i < nk; i++) fds[FIXED_FDS + i] = (struct pollfd){ .fd = box_key_fd(i), .events = POLLIN };
         box_reap();
         box_log_watch();
         box_power_check();
@@ -1195,10 +1311,29 @@ int main(int argc, char **argv) {
         int following = g_call && g_follow_until.tv_sec != 0 && now.tv_sec < g_follow_until.tv_sec;
         if (following && wait_ms > 250) wait_ms = 250;
         if (g_ctl < 0 && wait_ms > 3000) wait_ms = 3000;          // still looking for the sound card
+        // A profile that asks for it: the call's held controls are read back every p.watch_ms, because its driver
+        // tells of no change (MediaTek's older one: every put handler answers "nothing changed", so the phone's own
+        // audio software switching an amplifier on comes with no control event)
+        int watching = (g_call || g_quiet) && p.watch_ms > 0 && g_ctl >= 0;
+        if (watching) {
+            long long due = (g_watch_at.tv_sec - now.tv_sec) * 1000LL + (g_watch_at.tv_nsec - now.tv_nsec) / 1000000;
+            if (due < 0) due = 0;
+            if (wait_ms > due) wait_ms = due;
+        }
         struct timespec to = { .tv_sec = (time_t)(wait_ms / 1000), .tv_nsec = (long)(wait_ms % 1000) * 1000000L };
-        int pr = ppoll(fds, (nfds_t)(5 + nk), &to, &waitmask);
+        int pr = ppoll(fds, (nfds_t)(FIXED_FDS + nk), &to, &waitmask);
         if (pr < 0) { if (errno == EINTR) continue; LOGE("poll: %s", strerror(errno)); break; }
         if (following) follow_session();
+        if (watching) {
+            clock_gettime(CLOCK_MONOTONIC, &now);
+            if (now.tv_sec > g_watch_at.tv_sec || (now.tv_sec == g_watch_at.tv_sec && now.tv_nsec >= g_watch_at.tv_nsec)) {
+                look_at_held();
+                g_watch_at = now;
+                g_watch_at.tv_nsec += (long)p.watch_ms * 1000000L;
+                g_watch_at.tv_sec += g_watch_at.tv_nsec / 1000000000L;
+                g_watch_at.tv_nsec %= 1000000000L;
+            }
+        }
         if (pr == 0) continue;
 
         // A device that went away polls ready for ever (an audio DSP restart re-registers the sound card): the mixer's
@@ -1210,11 +1345,12 @@ int main(int argc, char **argv) {
             g_exit_code = 3;
             break;
         }
-        for (int i = 0; i < nk; i++) if (fds[5 + i].revents & (POLLERR | POLLHUP | POLLNVAL)) box_key_drop(i);
+        for (int i = 0; i < nk; i++) if (fds[FIXED_FDS + i].revents & (POLLERR | POLLHUP | POLLNVAL)) box_key_drop(i);
 
+        if (fds[5].revents & POLLIN) on_step();                   // first: the audio pump waits for this answer
         if (fds[1].revents & POLLIN) drain_ctl_events();
         if (fds[3].revents & POLLIN) box_uevent(uev);
-        for (int i = 0; i < nk; i++) if (fds[5 + i].revents & POLLIN) box_key_event(fds[5 + i].fd);
+        for (int i = 0; i < nk; i++) if (fds[FIXED_FDS + i].revents & POLLIN) box_key_event(fds[FIXED_FDS + i].fd);
 
         if (fds[0].revents & POLLIN) {
             int c = accept4(ls, NULL, NULL, SOCK_CLOEXEC);
