@@ -38,6 +38,9 @@ object PairWatch {
     private val letters = LinkedHashMap<String, Int>()
     @Volatile private var acceptedAt = 0L          // the last pairing request this host accepted (elapsed ms), 0 = none open
     @Volatile private var subscribedAt = 0L
+    @Volatile private var helloAt = 0L             // the last Hello over Bluetooth, and whose
+    @Volatile private var helloMac: String? = null
+    private const val HELLO_FIRST_MS = 5_000L
     @Volatile private var lastMac: String? = null
     private var waits = 0
     @Volatile private var lastSent = 0L
@@ -110,6 +113,9 @@ object PairWatch {
     fun confirmed(mac: String, ok: Boolean) {
         note(mac, if (ok) "host accepted" else "host's accept REFUSED by Android")
         if (!ok || !::app.isInitialized) return
+        // The phone's Hello can come before Android hands the host the request to confirm: that pairing has ended well
+        // already (an iPhone's Hello 74 ms before the accept on a MediaTek phone, reported as "no Hello", 5 Dec 2026)
+        if (helloMac == mac && SystemClock.elapsedRealtime() - helloAt < HELLO_FIRST_MS) { note(mac, "its Hello had come already"); return }
         lastMac = mac
         acceptedAt = SystemClock.elapsedRealtime()
         waits = 0
@@ -120,6 +126,7 @@ object PairWatch {
 
     /** A Hello over Bluetooth: whatever pairing was open ended well. */
     fun hello(mac: String) {
+        helloMac = mac; helloAt = SystemClock.elapsedRealtime()
         if (acceptedAt != 0L) note(mac, "said Hello")
         acceptedAt = 0
         if (::app.isInitialized) WakeAlarm.cancel(app, "pair-watch")

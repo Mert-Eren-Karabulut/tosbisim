@@ -1,5 +1,11 @@
 [
   {
+    "version": "0.12.53",
+    "code": 89,
+    "en": "Adding a Wi-Fi network to a host that runs on battery with its screen off did not work: the list of networks stayed empty, or the app said \"The host didn't answer\". The host fell asleep between the steps of the search, so a search of ten seconds took a minute or more and found nothing. The host now stays awake while it looks for networks and while it joins one, and it switches its Wi-Fi back off on time afterwards. A Redmi Note 8 and a Redmi Note 9 Pro showed this.\nKernelSU and APatch: the installer could stop with \"no mount metamodule\" although one was installed. It now also knows a metamodule whose file marks it in another spelling.",
+    "tr": "Pille çalışan ve ekranı kapalı bir ana cihaza Wi-Fi ağı eklemek çalışmıyordu: ağ listesi boş kalıyor ya da uygulama \"Ana cihaz yanıt vermedi\" diyordu. Ana cihaz aramanın adımları arasında uykuya dalıyordu; on saniyelik arama bir dakikadan uzun sürüyor ve hiçbir ağ bulamıyordu. Ana cihaz artık ağ ararken ve bir ağa katılırken uyanık kalıyor, sonrasında da Wi-Fi'ını zamanında kapatıyor. Bir Redmi Note 8 ve bir Redmi Note 9 Pro bunu gösterdi.\nKernelSU ve APatch: bir bağlama metamodülü kurulu olduğu halde kurulum \"metamodül yok\" diyerek durabiliyordu. Kurulum artık dosyasında başka bir yazımla işaretlenmiş metamodülü de tanıyor."
+  },
+  {
     "version": "0.12.52",
     "code": 88,
     "en": "On some phones with Qualcomm chips, six volume controls of the wired-headphone path stayed turned all the way down after a call until the phone was restarted: their kernel refuses to take the normal value back. Before the host holds a volume control for a call, it now checks that the phone takes the control's own value back, and leaves the control alone if it does not. A Mi 10T Pro showed this. If you plug wired headphones into such a host, restart it once after this update.\nSome volume controls report a different number than the one that was set. During a call the host kept setting them again and again for nothing; it now knows what such a control reports and only steps in when something else really changes it.",

@@ -12,6 +12,7 @@ import android.net.NetworkRequest
 import android.net.wifi.WifiManager
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import dev.simrelay.protocol.v1.HostWifi as HostWifiMsg
@@ -26,6 +27,12 @@ import java.util.concurrent.Executors
  *
  * Saved networks, scans and joins go through `cmd wifi` as root: the same commands on Android 11-14 and every maker
  * checked so far (Redmi Note 8 Pro / Android 11, S20 FE / Android 13), where the app APIs need NETWORK_SETTINGS.
+ *
+ * A scan or a join is several seconds of steps on a background thread, and the phone is kept awake for them ([awake]).
+ * Left to itself a host on battery with its screen off sleeps between the steps: a Redmi Note 8 took 47 to 86 s over a
+ * scan meant to take ten and found no network each time, with the phone's app long past its wait ("the host didn't
+ * answer"); a Redmi Note 9 Pro's Wi-Fi was not on five seconds after it was asked (5 Dec 2026). On a charger, where
+ * the set-up had been tried, a phone never sleeps.
  */
 object HostWifi {
     private const val TAG = "SimRelayHost"
@@ -53,6 +60,7 @@ object HostWifi {
     private var wasNear = false
     private const val AWAY_ALARM = "client-away"
     private const val JOIN_ALARM = "wifi-join"
+    private const val SETUP_ALARM = "wifi-setup"
     @Volatile private var saved: List<HostWifiMsg.Saved> = emptyList()
 
     private val prefs by lazy { app.getSharedPreferences("hostwifi", Context.MODE_PRIVATE) }
@@ -132,7 +140,9 @@ object HostWifi {
     private fun joinKick() {
         if (reason != HostWifiMsg.Reason.AWAY || !wifiOn() || connectedSsid.isNotEmpty()) { kicks = 0; return }
         kicks++
-        exec.execute { root("cmd wifi start-scan"); refresh() }
+        // Awake for the command and the scan it starts: Android joins a saved network when the results are in
+        val w = awake("join", 20_000)
+        exec.execute { try { root("cmd wifi start-scan"); Thread.sleep(4000); refresh() } finally { w() } }
         Log.i(TAG, "host Wi-Fi: not joined yet, scanning (try $kicks)")
         kickJoin()
     }
@@ -203,19 +213,24 @@ object HostWifi {
     /** Networks around the host, for the client's "Add network" list. Turns Wi-Fi on for a moment if needed. */
     fun scan(done: (WifiScanResult?, String?) -> Unit) {
         if (hotspotOn()) return done(null, "turn the hotspot off first")
+        if (inCall()) return done(null, "after the call")
+        val w = awake("scan", 60_000)
+        val t0 = SystemClock.elapsedRealtime()
         holdForSetup()
         exec.execute {
-            if (!awaitRadio()) { main.post { done(null, "Wi-Fi didn't turn on") }; return@execute }
+            if (!awaitRadio()) { main.post { done(null, "Wi-Fi didn't turn on"); w() }; return@execute }
             root("cmd wifi start-scan")
             var list = scanResults()
-            for (i in 1..8) { if (list.isNotEmpty() && i > 3) break; Thread.sleep(500); list = scanResults() }
+            // Results come when the whole scan is over: a little longer for a phone that has none yet
+            for (i in 1..14) { if (list.isNotEmpty() && i > 3) break; Thread.sleep(500); list = scanResults() }
+            if (list.isEmpty()) failed("scan_empty", t0)
             val savedNames = saved.map { it.ssid }.toSet()
             val nets = list.filter { it.ssid.isNotEmpty() && !it.enterprise }
                 .groupBy { it.ssid }.map { (_, g) -> g.maxBy { it.rssi } }.sortedByDescending { it.rssi }.take(30)
                 .map { WifiScanResult.Network.newBuilder().setSsid(it.ssid).setSecure(it.secure).setLevel(level(it.rssi))
                     .setSaved(it.ssid in savedNames).build() }
-            Log.i(TAG, "host Wi-Fi scan: ${nets.size} networks")
-            main.post { done(WifiScanResult.newBuilder().addAllNetworks(nets).build(), null) }
+            Log.i(TAG, "host Wi-Fi scan: ${nets.size} networks in ${SystemClock.elapsedRealtime() - t0} ms")
+            main.post { done(WifiScanResult.newBuilder().addAllNetworks(nets).build(), null); w() }
         }
     }
 
@@ -225,6 +240,7 @@ object HostWifi {
         if (ssid.isEmpty() || ssid.toByteArray().size > 32 || (passphrase.isNotEmpty() && passphrase.length !in 8..63))
             return done(result(false, WifiAddResult.Problem.BAD_INPUT))
         if (hotspotOn()) return done(result(false, WifiAddResult.Problem.HOTSPOT_ON))
+        val w = awake("add", 90_000)
         holdForSetup()
         exec.execute {
             val r = runCatching {
@@ -251,29 +267,69 @@ object HostWifi {
             }.getOrElse { Log.w(TAG, "host Wi-Fi add failed: $it"); result(false, WifiAddResult.Problem.JOIN_FAILED) }
             saved = listSaved()
             Log.i(TAG, "host Wi-Fi add: ok=${r.ok} ${r.problem}")
-            main.post { done(r); release() }
+            main.post { done(r); release(); w() }
         }
     }
 
-    fun forget(id: Int, done: () -> Unit) = exec.execute {
-        root("cmd wifi forget-network $id")
-        saved = listSaved()
-        Log.i(TAG, "host Wi-Fi: forgot network $id")
-        main.post { changed(); done() }
+    fun forget(id: Int, done: () -> Unit) {
+        val w = awake("forget", 30_000)
+        exec.execute {
+            root("cmd wifi forget-network $id")
+            saved = listSaved()
+            Log.i(TAG, "host Wi-Fi: forgot network $id")
+            main.post { changed(); done(); w() }
+        }
+    }
+
+    /**
+     * The phone kept awake until the returned function is called, [maxMs] at the longest (a job that dies on the way
+     * must not keep it awake for good). Taken on the caller's thread, before the job is handed to another one.
+     */
+    private fun awake(what: String, maxMs: Long): () -> Unit {
+        val l = runCatching {
+            app.getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "tosbisim:wifi-$what")
+                .apply { setReferenceCounted(false); acquire(maxMs) }
+        }.getOrNull()
+        return { runCatching { if (l?.isHeld == true) l.release() } }
+    }
+
+    /** A set-up step that did not work, with what the phone says about its Wi-Fi: in the log and as a report. */
+    private fun failed(what: String, since: Long) {
+        val state = runCatching { app.getSystemService(WifiManager::class.java).wifiState }.getOrDefault(-1)
+        val ms = SystemClock.elapsedRealtime() - since
+        val awakeNow = runCatching { app.getSystemService(PowerManager::class.java).isInteractive }.getOrDefault(false)
+        Log.w(TAG, "host Wi-Fi set-up: $what after $ms ms (Wi-Fi state $state, rule $reason, screen ${if (awakeNow) "on" else "off"})")
+        Diag.event("host_wifi_failed", org.json.JSONObject().put("what", what).put("ms", ms).put("wifi_state", state)
+            .put("rule", reason.name).put("screen_on", awakeNow))
     }
 
     /** Wi-Fi on for a scan or a join; kept for [SETUP_MS] after a scan so picking a network doesn't restart the radio. */
     private fun holdForSetup() {
         setupUntil = SystemClock.elapsedRealtime() + SETUP_MS
-        main.removeCallbacks(setupEnd); main.postDelayed(setupEnd, SETUP_MS + 500)
+        // An alarm, not a main-thread timer: on a sleeping host that one ran minutes late and Wi-Fi stayed on (8 min
+        // for the 90 s on a Redmi Note 8, 4 Dec 2026)
+        WakeAlarm.set(app, SETUP_ALARM, SETUP_MS + 500) { evaluate("setup over") }
         evaluate("setup")
     }
-    private val setupEnd = Runnable { evaluate("setup over") }
-    private fun release() { setupUntil = 0; main.removeCallbacks(setupEnd); evaluate("setup done") }
+    private fun release() { setupUntil = 0; WakeAlarm.cancel(app, SETUP_ALARM); evaluate("setup done") }
 
+    /** Wi-Fi on for the set-up, up to 10 s. Called with the phone kept awake. */
     private fun awaitRadio(): Boolean {
-        for (i in 1..20) { if (wifiOn()) { Thread.sleep(1500); return true }; Thread.sleep(250) }   // settle before scanning
-        return wifiOn()
+        val t0 = SystemClock.elapsedRealtime()
+        val wm = app.getSystemService(WifiManager::class.java)
+        for (i in 1..40) {
+            if (wifiOn()) { Thread.sleep(1500); return true }                                   // settle before scanning
+            // The app's switch was taken and nothing is happening (not even "turning on" after 2.5 s): the root command,
+            // where the rule wants Wi-Fi on (not in a call, not with the hotspot)
+            if (i == 10 && reason == HostWifiMsg.Reason.SETUP && wm.wifiState == WifiManager.WIFI_STATE_DISABLED) {
+                Log.w(TAG, "host Wi-Fi: still off 2.5 s after the app's switch: the root command")
+                root("cmd wifi set-wifi-enabled enabled")
+            }
+            Thread.sleep(250)
+        }
+        if (wifiOn()) return true
+        failed("radio", t0)
+        return false
     }
 
     // ------------------------------------------------------------------ cmd wifi parsing

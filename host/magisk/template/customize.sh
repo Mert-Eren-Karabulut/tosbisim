@@ -2,13 +2,28 @@
 # APatch and KernelSU leave mounting a module's system folder to a separately installed "metamodule" in their recent
 # versions (their daemon names the feature): without one the app this module carries never appears, and nothing says
 # why (APatch 11282, 4 Nov 2026). Stop here and say what to do instead.
+# A metamodule says so in its module.prop: "metamodule=1" or "metamodule=true", in any case, spaces allowed (what
+# KernelSU's own daemon accepts; this check knew "metamodule=1" only, so a phone whose metamodule wrote "true" was
+# told that none is installed, 3 Dec 2026). One that is switched off or marked for removal mounts nothing.
+# [TS_ADB]: /data/adb, another folder only in a test.
+has_metamodule() {
+  for f in "$TS_ADB"/modules/*/module.prop "$TS_ADB"/modules_update/*/module.prop; do
+    [ -f "$f" ] || continue
+    m=${f%/module.prop}
+    [ -e "$m/disable" ] || [ -e "$m/remove" ] && continue
+    v=$(sed -n 's/^[[:space:]]*metamodule[[:space:]]*=//p' "$f" | head -n 1 | tr -d ' \t\r' | tr 'A-Z' 'a-z')
+    case "$v" in 1|true) return 0 ;; esac
+  done
+  return 1
+}
+TS_ADB=${TS_ADB:-/data/adb}
 if [ "$APATCH" = true ] || [ "$KSU" = true ]; then
-  RM=APatch; D=/data/adb/apd; [ "$KSU" = true ] && { RM=KernelSU; D=/data/adb/ksud; }
-  if grep -q metamodule "$D" 2>/dev/null && ! grep -qs '^metamodule=1' /data/adb/modules/*/module.prop /data/adb/modules_update/*/module.prop; then
+  RM=APatch; D=$TS_ADB/apd; [ "$KSU" = true ] && { RM=KernelSU; D=$TS_ADB/ksud; }
+  if grep -q metamodule "$D" 2>/dev/null && ! has_metamodule; then
     ui_print "! $RM mounts a module's files only through a mount"
     ui_print "! metamodule, and none is installed: TosbiSim's app"
     ui_print "! would not appear."
-    abort "! Install one first (e.g. Magic Mount or Hybrid Mount), restart, then install TosbiSim again."
+    abort "! Install one first (e.g. meta-overlayfs, Magic Mount or Hybrid Mount), restart, then install TosbiSim again."
   fi
 fi
 # The app this module carries needs Android 11 (API 30). On an older Android this install went through and said
