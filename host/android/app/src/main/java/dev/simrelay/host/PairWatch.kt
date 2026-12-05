@@ -90,6 +90,7 @@ object PairWatch {
                         val text = "bond ${bondName(before)} -> ${bondName(now)}${if (why.isEmpty()) "" else " ($why)"}"
                         note(mac, text)
                         Log.i(TAG, "pairing: ${who(mac)} $text")
+                        if (before == BluetoothDevice.BOND_BONDED && now == BluetoothDevice.BOND_NONE) bondLost(mac, why)
                     }
                     BluetoothDevice.ACTION_ACL_CONNECTED -> note(mac, "radio link up${transportName(i).ifEmpty { d?.let { " (${typeName(it)})" }.orEmpty() }}")
                     BluetoothDevice.ACTION_ACL_DISCONNECTED -> note(mac, "radio link down${transportName(i)}")
@@ -158,6 +159,30 @@ object PairWatch {
             lastSent = now
             Diag.event("pairing_no_hello", detail, force = true)
         }.apply { isDaemon = true; name = "pair-watch" }.start()
+    }
+
+    @Volatile private var lostSent = 0L
+
+    /**
+     * Android dropped the paired phone's bond, and not because we asked: an Unpair or a retirement clears the phone's
+     * saved address before it removes the bond, so a bond that goes while the address is still ours went by the
+     * phone's own Bluetooth software. The phone then can't use the link again until its owner pairs anew ("not paired:
+     * open pairing on the host"), and nothing told us why: a Doov R70 lost its iPhone's bond at the host's update and
+     * again when the iPhone was restarted, and the reports held the host's side only from minutes later (6 Dec 2026).
+     * Reported at once, with the last ten minutes' steps and what the Bluetooth software logged around it.
+     */
+    private fun bondLost(mac: String?, why: String) {
+        if (mac == null || !Relay.started() || Relay.clientMac() != mac) return
+        Log.w(TAG, "pairing: the paired phone's bond was dropped by Android${if (why.isEmpty()) "" else " ($why)"}")
+        Thread {
+            val now = SystemClock.elapsedRealtime()
+            if (lostSent != 0L && now - lostSent < 10 * 60_000L) return@Thread
+            lostSent = now
+            Thread.sleep(1500)                                   // what follows the drop belongs in the record too
+            val detail = JSONObject().put("what", "by android").put("why", why)
+            fill(detail)
+            Diag.event("bond_lost", detail, force = true)
+        }.apply { isDaemon = true; name = "bond-lost" }.start()
     }
 
     /** The steps and the chip's record into [detail]. Blocks for the Bluetooth dump (a few seconds); not in a call. */

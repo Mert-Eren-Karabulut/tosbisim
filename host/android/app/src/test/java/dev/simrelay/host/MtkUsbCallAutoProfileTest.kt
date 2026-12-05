@@ -39,6 +39,8 @@ class MtkUsbCallAutoProfileTest {
         assertEquals(26, j.getJSONObject("inject").getInt("pcm"))
         assertEquals(2, j.getJSONObject("voice_pcm_by_session").getInt("1"))
         assertEquals("USB_Voice_UL_Select", j.getString("uplink_select"))
+        // The downlink read on this route has passed the modem's share of the call volume
+        assertTrue(p.callVolumeMax)
         // Both SIMs' calls run on the one modem
         assertEquals(1, p.sessionForSlot(0))
         assertEquals(1, p.sessionForSlot(1))

@@ -72,7 +72,11 @@ object MtkAutoProfile {
  * amplifiers being off. The driver tells of no change to a control, so the daemon reads the held ones back ten times
  * a second ("watch_ms"); an amplifier switch is given back only to a call that still runs ("rest_controls"). The
  * rate of the phone's call stream is the kernel's to tell; where it doesn't (Android 11 and later), the codec's own
- * two rate controls stand in ("voice_rate_controls": playback, recording).
+ * two rate controls stand in ("voice_rate_controls": playback, recording). The downlink read here has passed the
+ * modem's own share of the call volume (MediaTek sets part of it as a digital gain in the modem), so the phone's call
+ * volume is put at its top for a relayed call ("call_volume"): a Doov R70's first calls on this route, 6 Dec 2026,
+ * brought the caller in at a peak of 600 to 700 of 32768 (every other host: 11000 and more), "faint but clear" at
+ * the iPhone and too quiet for the call test to count as heard. The amplifiers are held off, so the host stays silent.
  * Built 5 Dec 2026 from the kernel's source and a Doov R70's inventory, with no such phone at hand: the call test
  * decides. Pure (AutoProfileTest).
  */
@@ -110,7 +114,7 @@ object MtkUsbCallAutoProfile {
             .put("inject", side().put("route_by_session", JSONObject()))
             .put("session_by_slot", JSONObject().put("0", 1).put("1", 1))
             .put("voice_pcm_by_session", JSONObject().put("1", call[2].toInt()))
-            .put("uplink_select", SELECT).put("watch_ms", 100)
+            .put("uplink_select", SELECT).put("watch_ms", 100).put("call_volume", "max")
             .put("voice_rate_controls", org.json.JSONArray(RATES.map { if (ask(it).startsWith("OK")) it else "" }))
             .put("call_controls", controls)
             .put("quiet_controls", org.json.JSONArray(amps)).put("rest_controls", org.json.JSONArray(amps))

@@ -513,6 +513,10 @@ object Relay {
     /** [start] ran in this process (Retire can run from a host whose service never came up). */
     fun started(): Boolean = ::app.isInitialized
 
+    /** The paired phone's Bluetooth address as it was when it paired, null when none is paired. */
+    fun clientMac(): String? =
+        if (started() && pinned() != null) app.getSharedPreferences("relay", Context.MODE_PRIVATE).getString("client_mac", null) else null
+
     /**
      * Retire failed after [retire]: Bluetooth back as a host's (GATT service and advertising), so the phone isn't left
      * deaf until someone restarts it. The pairing stays forgotten (the iPhone was told): it pairs again like a new host.
@@ -672,7 +676,9 @@ object Relay {
             .put("dropped_once", d.address in droppedOnce)
             // Whether our service moved in the table since this phone last used it, and what was tried
             .put("place", ble.serviceHandle).put("place_at_hello", ble.handleAtHello)
-            .put("tried", silentSteps[d.address]?.first ?: "nothing"))
+            .put("tried", silentSteps[d.address]?.first ?: "nothing")
+            // What Android said of this phone's links and bond in the last ten minutes
+            .put("steps", org.json.JSONArray(PairWatch.steps())))
     }
 
     private fun askForHello(d: BluetoothDevice) {
