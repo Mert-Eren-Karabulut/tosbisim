@@ -18,7 +18,8 @@ import javax.crypto.spec.SecretKeySpec
  * Requests run synchronously on the caller's thread until [start]; afterwards a reader thread owns the socket's
  * receive side and transactions are matched by id.
  */
-class Turn(private val server: InetSocketAddress, private val user: String, private val pass: String) {
+class Turn(private val server: InetSocketAddress, private val user: String, private val pass: String,
+           network: android.net.Network? = null) {
     companion object {
         private const val TAG = "SimRelayHost"
         private const val MAGIC = 0x2112A442
@@ -26,7 +27,9 @@ class Turn(private val server: InetSocketAddress, private val user: String, priv
         private val rng = SecureRandom()
     }
 
-    private val sock = DatagramSocket().apply { soTimeout = 1500 }
+    // [network]: the socket on that network whatever the phone's default one is (the standby relay on mobile data
+    // while the host is on Wi-Fi); null: the default network, as it changes
+    private val sock = DatagramSocket().apply { soTimeout = 1500; network?.bindSocket(this) }
     private var realm = ByteArray(0)
     private var nonce = ByteArray(0)
     private var key = ByteArray(0)
@@ -74,7 +77,8 @@ class Turn(private val server: InetSocketAddress, private val user: String, priv
                     if (4 + len <= n) onData(buf, 4, len)
                 } else if (n >= 20) {
                     val m = parse(buf.copyOf(n)) ?: continue
-                    pending[tidKey(m.tid)]?.offer(m)
+                    val k = tidKey(m.tid)
+                    if (k == asked) { askedOk = true; askedAt = System.currentTimeMillis() } else pending[k]?.offer(m)
                 }
             }
         }, "turn-rx").apply { isDaemon = true; priority = Thread.MAX_PRIORITY; start() }
@@ -90,6 +94,26 @@ class Turn(private val server: InetSocketAddress, private val user: String, priv
             val padded = (4 + n + 3) and 3.inv()                               // UDP: padding optional, harmless
             runCatching { sock.send(DatagramPacket(sendBuf, padded, server)) }
         }
+    }
+
+    @Volatile private var asked: String? = null
+    @Volatile private var askedOk = false
+    /** When this path last answered a question ([ask]), epoch ms; 0 = never. */
+    @Volatile var askedAt = 0L; private set
+
+    /**
+     * Is this path to the relay server alive, both ways? Sends a question (a STUN Binding request: the server answers
+     * it with no credentials and nothing changes there) and says whether the question before was answered; the
+     * reader thread notes the answer. Null the first time. After [start] only.
+     */
+    fun ask(): Boolean? {
+        val before = if (asked == null) null else askedOk
+        val tid = ByteArray(12).also { rng.nextBytes(it) }
+        askedOk = false
+        asked = tidKey(tid)
+        val b = header(0x0001, 0, tid)
+        runCatching { sock.send(DatagramPacket(b, b.size, server)) }
+        return before
     }
 
     fun close() {

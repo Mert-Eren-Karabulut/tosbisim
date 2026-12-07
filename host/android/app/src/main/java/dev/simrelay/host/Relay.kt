@@ -436,7 +436,7 @@ object Relay {
                 val ra = env.remoteAudio
                 val c = RemoteLink.crypto
                 if (ra.close || c == null) RemoteCall.close("client closed")
-                else RemoteCall.offer(app, c, ra.relayIp, ra.relayPort) { answer ->
+                else RemoteCall.offer(app, c, ra.relayIp, ra.relayPort, standby = internetProtocol >= 2) { answer ->
                     main.post { send(d, Envelope.newBuilder().setRemoteAudio(answer), env.seq) }
                 }
             }
@@ -474,6 +474,7 @@ object Relay {
         app.getSharedPreferences("relay", Context.MODE_PRIVATE).edit().putString("client_model", env.hello.deviceModel).apply()
         Diag.milestone("paired", org.json.JSONObject().put("client", env.hello.deviceModel.substringBefore(' ')))
         Log.i(TAG, "Hello from ${env.hello.deviceModel} app ${env.hello.appVersion} (protocol ${env.hello.protocolVersion}) via ${if (d is Peer.Ble) "Bluetooth" else "internet"}")
+        if (d !is Peer.Ble) internetProtocol = env.hello.protocolVersion      // what the phone's app knows of the internet audio
         send(d, Envelope.newBuilder().setHello(Hello.newBuilder()
             .setProtocolVersion(PROTOCOL_VERSION).setAppVersion(BuildConfigInfo.version(app))
             .setDeviceModel("${Build.MANUFACTURER} ${Build.MODEL}")), env.seq)
@@ -512,6 +513,8 @@ object Relay {
 
     /** [start] ran in this process (Retire can run from a host whose service never came up). */
     fun started(): Boolean = ::app.isInitialized
+
+    @Volatile private var internetProtocol = 1
 
     /** The last step taken for a link without a Hello ("services changed", "drop", "Bluetooth reset"), "" when none. */
     fun lastSilentStep(): String = silentSteps.values.lastOrNull()?.first ?: ""

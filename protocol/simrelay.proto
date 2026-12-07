@@ -56,7 +56,7 @@ message Envelope {
 
 // First message from each side after the control channel is up.
 message Hello {
-  uint32 protocol_version = 1;   // 1
+  uint32 protocol_version = 1;   // 1; 2 = the client knows RemoteAudio.standby
   string app_version = 2;
   string device_model = 3;
   string install_id = 4;         // client: stable random id, pinned by the host at pairing
@@ -314,10 +314,17 @@ message RemoteSetup {
 
 // Each side's TURN relay address for the current call's audio. The client offers, the host answers;
 // close = true (either side) ends the remote audio.
+//
+// standby (host -> client, during the call, only to a client whose Hello says protocol_version >= 2): a second relay
+// of the host's, on its mobile network, kept ready while the call's audio goes over the host's Wi-Fi. The client
+// binds it as well and goes on sending to the first. Audio that arrives from the standby relay means the host has
+// moved the call there (its Wi-Fi went bad or away): the client sends to it from then on. One way, once a call:
+// nothing has to be said at the moment of the move, when the Wi-Fi that carries the control link is the bad one.
 message RemoteAudio {
   string relay_ip = 1;
   uint32 relay_port = 2;
   bool close = 3;
+  bool standby = 4;
 }
 
 message Remote {

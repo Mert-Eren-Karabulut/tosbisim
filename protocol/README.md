@@ -69,6 +69,16 @@ ChannelBinds (channel 0x4000) the other's relay address. One UDP datagram carrie
 inner packet as the L2CAP channel (10 ms frames; the receiver's jitter buffer reorders). Allocations are refreshed and
 channels re-bound every 4 minutes while a call lasts; `RemoteAudio{close}` or the call ending releases them.
 
+**Standby (protocol version 2, 7 Dec 2026).** A call whose audio starts over the host's Wi-Fi gets a second host relay,
+made over the host's mobile network (asked of Android beside the Wi-Fi; the phone's networks are left as they are). The
+host sends `RemoteAudio{relay_ip, relay_port, standby = true}` to a client whose `Hello.protocol_version` is 2 or
+more; the client binds that relay on a second channel (`0x4001`) and goes on sending on the first. Twice a second the
+host asks the relay server a STUN Binding question over the Wi-Fi path; when three in a row, or four of six, go
+unanswered, or Android reports the Wi-Fi gone, the host sends its audio over the standby from then on. The client,
+receiving audio on the second channel, sends there too. Nothing is said at the move (the control link rides the same
+bad Wi-Fi), and a call never moves back. No standby (an older client, mobile data off, the call already on mobile
+data): a dead path is rebuilt by the client after 3 s without audio, as before.
+
 ## Push
 
 When the client can't hear the host (its system closed the app, or it is away from Bluetooth), the host has

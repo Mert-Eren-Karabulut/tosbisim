@@ -21,9 +21,16 @@ import dev.simrelay.protocol.v1.WifiScanResult
 import java.util.concurrent.Executors
 
 /**
- * The host's own Wi-Fi connection (not the hotspot), one rule on every phone (18 Oct 2026; protocol HostWifi):
- * off while the hotspot is on and while the client is on Bluetooth; when the client has been away [AWAY_MS], on only if
- * the user chose "use Wi-Fi when I'm away". Never switched during a call; left alone until a client is paired.
+ * The host's own Wi-Fi connection (not the hotspot), one rule on every phone (protocol HostWifi): off while the
+ * hotspot is on; else on when the user's switch is, the client near or away. Never switched during a call; left
+ * alone until a client is paired.
+ *
+ * Until 7 Dec 2026 the rule (18 Oct) also kept Wi-Fi off while the client was near on Bluetooth, and the switch was
+ * "use Wi-Fi when I'm away": a host next to its phone needs no internet for calls and texts. But it uses its own:
+ * updates, reports, the wake-up notes for the phone, the internet link kept ready. Three owners wrote in four days
+ * that the host would not join the network they had saved, 15 of 18 hosts had a network saved, and the three hosts
+ * with mobile data off were offline whenever their phone was beside them. The switch keeps its name in the protocol
+ * (use_when_away) and its "on" reason (AWAY): a phone app from before shows "Connected to ..." for it.
  *
  * Saved networks, scans and joins go through `cmd wifi` as root: the same commands on Android 11-14 and every maker
  * checked so far (Redmi Note 8 Pro / Android 11, S20 FE / Android 13), where the app APIs need NETWORK_SETTINGS.
@@ -116,8 +123,7 @@ object HostWifi {
             inCall() -> null to HostWifiMsg.Reason.IN_CALL
             hotspotOn() -> false to HostWifiMsg.Reason.HOTSPOT
             now < setupUntil -> true to HostWifiMsg.Reason.SETUP
-            !away -> false to HostWifiMsg.Reason.BLUETOOTH
-            useWhenAway -> true to HostWifiMsg.Reason.AWAY
+            useWhenAway -> true to HostWifiMsg.Reason.AWAY       // the switch: near or away (see the top of the file)
             else -> false to HostWifiMsg.Reason.SETTING_OFF
         }
         if (r != reason) { reason = r; changed() }
@@ -146,13 +152,16 @@ object HostWifi {
         Log.i(TAG, "host Wi-Fi: not joined yet, scanning (try $kicks)")
         kickJoin()
     }
-    /** Quick tries, then every 2 min. An armed try stays as it is: re-armed by every evaluation, the 2-minute one never
-     *  came while the minutely keep-alive kept pushing it back. */
+    /** Quick tries, then every 2 min, then every 15: a host carried in a pocket has no saved network in range for
+     *  hours, and each try keeps the phone awake for its scan (Android's own background search goes on meanwhile).
+     *  An armed try stays as it is: re-armed by every evaluation, the 2-minute one never came while the minutely
+     *  keep-alive kept pushing it back. */
     private fun kickJoin() {
         if (connectedSsid.isNotEmpty()) { kicks = 0; return }
         if (WakeAlarm.pending(JOIN_ALARM)) return
-        WakeAlarm.set(app, JOIN_ALARM, when { kicks == 0 -> 5_000L; kicks < 6 -> 15_000L; else -> 120_000L }) { joinKick() }
+        WakeAlarm.set(app, JOIN_ALARM, joinWait(kicks)) { joinKick() }
     }
+    internal fun joinWait(tries: Int): Long = when { tries == 0 -> 5_000L; tries < 6 -> 15_000L; tries < 12 -> 120_000L; else -> 900_000L }
 
     /** You just left (Bluetooth gone [AWAY_MS]): a hotspot nobody uses is pointless now and would keep the host off
      *  Wi-Fi (18 Oct: any unused hotspot). Only at that moment: one turned on later while away stays. */
@@ -267,7 +276,15 @@ object HostWifi {
             }.getOrElse { Log.w(TAG, "host Wi-Fi add failed: $it"); result(false, WifiAddResult.Problem.JOIN_FAILED) }
             saved = listSaved()
             Log.i(TAG, "host Wi-Fi add: ok=${r.ok} ${r.problem}")
-            main.post { done(r); release(); w() }
+            main.post {
+                // A network added from the phone's app is a network to use: the switch goes on with it (owners saved
+                // a network and waited for the host to join it, the switch still off)
+                if (r.ok && !useWhenAway) {
+                    prefs.edit().putBoolean("use_when_away", true).apply()
+                    Log.i(TAG, "host Wi-Fi: switched on with the network just added")
+                }
+                done(r); release(); w()
+            }
         }
     }
 
