@@ -749,6 +749,22 @@ static void *capture_main(void *arg) {
     OpusEncoder *enc = encoder_new(crate);
     if (!enc) { if (pcm) { stepped_down(); pcm_release(LIVE_CAP, pcm); } return NULL; }
     if (!pcm) pcm = pcm_hold(LIVE_CAP, open_pcm(g_cfg.capture_pcm, PCM_IN, (unsigned)prate, (unsigned)cch, (unsigned)prate / 100));
+    // The voice path may not be up yet, as for the playback below: retry, don't give up. One refusal 2 ms after the
+    // call's controls were written ("cannot set hw params: Invalid argument", a Redmi Note 9, 8 Dec 2026) ended this
+    // thread, and the phone heard nothing of the caller for the whole call (51 s, cap=0) while the other direction
+    // played. The same pace as the playback's tries; the rate and channels are asked again each time.
+    for (int tries = 1; !pcm && g_call_running && !g_cfg.stepped; tries++) {
+        struct timespec wait = { .tv_sec = tries > 85 ? 1 : 0,
+                                 .tv_nsec = tries > 85 ? 0 : tries > 25 ? 500 * 1000 * 1000 : 200 * 1000 * 1000 };
+        nanosleep(&wait, NULL);
+        int r2 = crate, c2 = cch;
+        if (pcm_negotiate(g_cfg.card, g_cfg.capture_pcm, 0, crate, cch, &r2, &c2) == 0 && (r2 != crate || c2 != cch)) {
+            OpusEncoder *e2 = encoder_new(r2);
+            if (e2) { opus_encoder_destroy(enc); enc = e2; crate = r2; cch = c2; prate = crate; cframe = crate / 100; }
+        }
+        pcm = pcm_hold(LIVE_CAP, open_pcm(g_cfg.capture_pcm, PCM_IN, (unsigned)prate, (unsigned)cch, (unsigned)prate / 100));
+        if (pcm) LOGI("capture PCM opened after %d tries", tries + 1);
+    }
     if (!pcm) { opus_encoder_destroy(enc); return NULL; }
 
     int16_t pcmbuf[480 * 2];

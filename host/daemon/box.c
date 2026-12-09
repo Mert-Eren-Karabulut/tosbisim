@@ -208,8 +208,21 @@ void box_charge_check(void) {
     if (i < 0) return;
     int level = read_int(BATT_CAPACITY);
     if (level < 0) return;
-    if (g_limit <= 0 || g_limit >= 100 || level <= MIN_ON_BATTERY) { if (g_cutting) set_cut(0); return; }
     long now = boot_s();
+    // The node itself is the truth, not what this run remembers of it: with a limit of ours set, a charger input that
+    // is off where the limit never wants it off (at or below the level the cut ends at, or near empty) goes back on,
+    // whoever switched it off (a run of ours that lost its count, the phone's own software on the same node). A host
+    // left on its charger for a night sat at 10 % (9 Dec 2026, a phone with this node as its only charge control;
+    // what held it there was not in its report, hence the line below). Said once an hour at most.
+    if (g_limit > 0 && g_limit < 100 && !g_cutting && read_int(CUT_NODES[i].path) == CUT_NODES[i].stop &&
+        (level <= MIN_ON_BATTERY || level <= (cap_node() ? g_limit : g_limit - 5))) {
+        static long said = -3600;
+        if (now - said >= 3600) { said = now; LOGW("charge limit: %s was holding the charger off at %d%% (limit %d%%) and not by this run: charging again", CUT_NODES[i].path, level, g_limit); }
+        g_cutting = 1;                                          // so the release below is written and said
+        set_cut(0);
+        return;
+    }
+    if (g_limit <= 0 || g_limit >= 100 || level <= MIN_ON_BATTERY) { if (g_cutting) set_cut(0); return; }
     if (g_recut_paused_until) {
         if (now < g_recut_paused_until) return;                  // still in the hour we gave up
         g_recut_paused_until = 0;

@@ -346,7 +346,12 @@ object Relay {
             }
             Envelope.BodyCase.SET_BOX -> {
                 if (env.setBox.hasChargeLimit()) Box.setChargeLimit(env.setBox.chargeLimit)
-                if (env.setBox.hasOn()) Box.set(env.setBox.on)
+                if (env.setBox.hasOn()) {
+                    // Said in the log: a host whose box mode went off and on every five minutes had no line that
+                    // told who asked (8 Dec 2026)
+                    Log.i(TAG, "box mode ${if (env.setBox.on) "on" else "off"} asked by the phone's app (${if (d is Peer.Ble) "Bluetooth" else "internet"})")
+                    Box.set(env.setBox.on)
+                }
                 main.postDelayed(pushStatus, 1500)
             }
             Envelope.BodyCase.UNLOCK_SIM -> Sims.unlock(app, env.unlockSim) { r ->
@@ -823,14 +828,15 @@ object Relay {
     private val keepAlive = object : Runnable {
         override fun run() {
             lastKeepAliveAt = SystemClock.elapsedRealtime()
-            askForHello()
-            HostWifi.evaluate("keep-alive")
-            guardSmsRole()
-            guardDialerRole()
-            Onboarding.selfHeal(app)
-            Diag.retry()                                     // reports queued while offline
-            if (Box.blocksPowerKey) Daemon.powerKey(true)    // the daemon's dead-man: an unconfirmed block lapses in 15 min
-            broadcast(Envelope.newBuilder().setKeepAlive(KeepAlive.newBuilder().setN(++kaN)))
+            // Each step on its own: one that throws (Android's system process dying under a role question took the
+            // whole app down, 6 Dec 2026) must not stop the others, nor the next keep-alive
+            Bg.guard("keep-alive: hello") { askForHello() }
+            Bg.guard("keep-alive: Wi-Fi rule") { HostWifi.evaluate("keep-alive") }
+            Bg.guard("keep-alive: roles") { guardSmsRole(); guardDialerRole() }
+            Bg.guard("keep-alive: self-repair") { Onboarding.selfHeal(app) }
+            Bg.guard("keep-alive: reports") { Diag.retry() }  // reports queued while offline
+            Bg.guard("keep-alive: daemon") { if (Box.blocksPowerKey) Daemon.powerKey(true) }  // the daemon's dead-man: an unconfirmed block lapses in 15 min
+            Bg.guard("keep-alive: send") { broadcast(Envelope.newBuilder().setKeepAlive(KeepAlive.newBuilder().setN(++kaN))) }
             main.postDelayed(this, KEEPALIVE_MS)
         }
     }

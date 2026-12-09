@@ -87,6 +87,22 @@ object Retire {
         p.edit().putString("volumes", o.toString()).apply()
     }
 
+    /** A system setting the host is about to change for its silence, as it was (once per key; null = not set): what
+     *  the removal script puts back. */
+    fun snapshotSystem(ctx: Context, key: String, value: String?) {
+        val p = prefs(ctx)
+        val o = runCatching { JSONObject(p.getString("system", "{}")!!) }.getOrDefault(JSONObject())
+        if (o.has(key)) return
+        o.put(key, value ?: JSONObject.NULL)
+        p.edit().putString("system", o.toString()).apply()
+    }
+    private fun systemRestoreLines(ctx: Context): String {
+        val o = runCatching { JSONObject(prefs(ctx).getString("system", "{}")!!) }.getOrDefault(JSONObject())
+        return o.keys().asSequence().filter { Regex("[a-z0-9_]+").matches(it) }.joinToString("\n") { k ->
+            if (o.isNull(k)) "settings delete system $k" else "settings put system $k ${Root.q(o.optString(k))}"
+        }
+    }
+
     /** Where the removal is, for the setup screen: a string resource, 0 = not running. Process-level, so a rotation
      *  finds it (the new screen showed "Checking…" for good; audit, 20 Oct 2026). */
     @Volatile var step = 0; private set
@@ -298,6 +314,8 @@ object Retire {
             |put system sound_effects_enabled 1
             |put system lockscreen_sounds_enabled 1
             |put system dtmf_tone 1
+            |# Vibration, as the host app found it (HostService.quietVibration)
+            |${systemRestoreLines(app).replace("\n", "\n            |")}
             |if [ "${'$'}(getprop ro.product.manufacturer | tr A-Z a-z)" = samsung ]; then
             |  put system call_end_tone 1; put system call_conn_tone 1; put system volume_waiting_tone 1
             |  put secure wifi_ap_timeout_setting null      # Samsung's own hotspot timer (the host synced it)

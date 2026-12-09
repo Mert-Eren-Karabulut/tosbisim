@@ -45,6 +45,33 @@ class HostService : Service() {
             val nm = ctx.getSystemService(NotificationManager::class.java)
             runCatching { if (nm.isNotificationPolicyAccessGranted) nm.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_NONE) }
             Log.i(TAG, "streams silenced; zen_mode=${Settings.Global.getInt(ctx.contentResolver, "zen_mode", -1)}")
+            quietVibration(ctx)
+        }
+
+        /**
+         * No vibration either: a host buzzed in its drawer each time the far end answered or hung up (a Poco X3 NFC
+         * on an Android 17 ROM, 7 Dec 2026; ring and notification vibration were off already, total silence too).
+         * That buzz is the phone software's own "vibrate when the call connects / ends", asked of the vibrator
+         * directly, which neither Do Not Disturb nor the ringer mode stops. Android 13 and later have one switch
+         * over every vibration ("Use vibration & haptics", system setting vibrate_on): off. The ROMs' own switches for
+         * those two buzzes go off too where the phone has them (they are the only way before Android 13). What each
+         * was is recorded once ([Retire.snapshotSystem]).
+         */
+        private val CALL_BUZZ_KEYS = listOf("vibrate_on_connect", "vibrate_on_callwaiting", "vibrate_on_disconnect", "incall_feedback_vibrate")
+        fun quietVibration(ctx: Context) {
+            val r = ctx.contentResolver
+            val changed = ArrayList<String>()
+            fun off(key: String, evenIfUnset: Boolean) {
+                val cur = runCatching { Settings.System.getString(r, key) }.getOrNull()
+                if (cur == "0" || (cur == null && !evenIfUnset)) return
+                Retire.snapshotSystem(ctx, key, cur)
+                val ok = runCatching { Settings.System.putString(r, key, "0") }.getOrDefault(false)
+                if (!ok) Bg.single("quiet").execute { Root.sh("settings put system $key 0", 10_000) }
+                changed += key
+            }
+            if (android.os.Build.VERSION.SDK_INT >= 33) off("vibrate_on", evenIfUnset = true)
+            CALL_BUZZ_KEYS.forEach { off(it, evenIfUnset = false) }
+            if (changed.isNotEmpty()) Log.i(TAG, "vibration off: ${changed.joinToString()}")
         }
     }
 
@@ -108,7 +135,10 @@ class HostService : Service() {
                 Log.i(TAG, "bluetooth: advertising status ${Relay.advertisingStatus()} (0 = works), client connected ${Relay.clientConnected()}")
             }
             "PAIR" -> Relay.openPairing()          // adb: re-pair a (new) client within 5 min
-            "BOX" -> Box.set(intent.getBooleanExtra("on", false))   // adb debug: --ez on true|false
+            "BOX" -> {                                              // adb debug: --ez on true|false
+                Log.i(TAG, "box mode ${if (intent.getBooleanExtra("on", false)) "on" else "off"} asked by a command on the host itself")
+                Box.set(intent.getBooleanExtra("on", false))
+            }
             // adb debug: --ez on true|false, exactly what a SetHotspot from the iPhone does
             "REPORT" -> Api.sendCompatReport(this) { ok, d -> Log.i(TAG, "REPORT -> ok=$ok $d") }   // adb debug: same as the button
             // adb debug, the host's own Wi-Fi: -a WIFI --es op scan|add|forget|away [--es ssid S --es pass P | --ei id N | --ez on B]

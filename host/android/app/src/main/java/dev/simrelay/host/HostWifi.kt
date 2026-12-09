@@ -40,6 +40,18 @@ import java.util.concurrent.Executors
  * scan meant to take ten and found no network each time, with the phone's app long past its wait ("the host didn't
  * answer"); a Redmi Note 9 Pro's Wi-Fi was not on five seconds after it was asked (5 Dec 2026). On a charger, where
  * the set-up had been tried, a phone never sleeps.
+ *
+ * Awake is not enough: Android's Wi-Fi service holds every scan request back while the phone is in deep Doze (idle
+ * mode: screen off, lying still, not charging, which is also a host held at its charge limit) and runs it when Doze
+ * ends (WifiServiceImpl.startScan: mInIdleMode, mScanPending). The network list then came back empty after its full
+ * wait on hosts whose Wi-Fi was on already (an S20 FE, a Mi 6, 7 and 8 Dec 2026; the emulator in forced Doze: no
+ * result in 10 s, one 4 s after Doze was lifted), and the scans that should join a saved network did nothing. So a
+ * scan, a join and the first join tries lift deep Doze for their few seconds ([undoze]) and give it back.
+ *
+ * The switch and the phone's own Wi-Fi setting are one thing to an owner who has the host's screen in hand: Wi-Fi
+ * switched off (or on) there, screen on, is the switch moved ([byHand]); the rule put it back within the second
+ * before ("I can't turn the host's Wi-Fi off any more", 9 Dec 2026). With the screen off nobody's hand is there and
+ * the rule applies at once, as before.
  */
 object HostWifi {
     private const val TAG = "SimRelayHost"
@@ -69,6 +81,16 @@ object HostWifi {
     private const val JOIN_ALARM = "wifi-join"
     private const val SETUP_ALARM = "wifi-setup"
     @Volatile private var saved: List<HostWifiMsg.Saved> = emptyList()
+    @Volatile private var savedRead = false         // [saved] has been read once (an empty list is then a fact)
+    @Volatile private var savedReadAt = 0L
+    // What the rule last asked of the radio and when, and when the hotspot last changed: a change of the radio that
+    // is neither is someone else's (see [byHand])
+    @Volatile private var askedOn: Boolean? = null
+    @Volatile private var askedAt = 0L
+    @Volatile private var hotspotChangedAt = 0L
+    private const val HAND_ALARM = "wifi-hand"
+    private const val HAND_MS = 2_500L              // the look after a change by hand (a hotspot being started shows by then)
+    private const val DOZE_ALARM = "wifi-doze"
 
     private val prefs by lazy { app.getSharedPreferences("hostwifi", Context.MODE_PRIVATE) }
     val useWhenAway get() = prefs.getBoolean("use_when_away", false)
@@ -85,7 +107,9 @@ object HostWifi {
             override fun onReceive(c: Context, i: Intent) {
                 refresh()
                 val st = i.getIntExtra(WifiManager.EXTRA_WIFI_STATE, -1)
-                if (st == WifiManager.WIFI_STATE_ENABLED || st == WifiManager.WIFI_STATE_DISABLED) evaluate("Wi-Fi changed")
+                if (st != WifiManager.WIFI_STATE_ENABLED && st != WifiManager.WIFI_STATE_DISABLED) return
+                if (byHand(st == WifiManager.WIFI_STATE_ENABLED)) return
+                evaluate("Wi-Fi changed")
             }
         }, IntentFilter(WifiManager.WIFI_STATE_CHANGED_ACTION))
         val cb = object : ConnectivityManager.NetworkCallback() {
@@ -99,8 +123,35 @@ object HostWifi {
             override fun onAvailable(n: Network) { main.post { changed() } }
             override fun onLost(n: Network) { main.post { changed() } }
         })
-        exec.execute { saved = listSaved() }
+        exec.execute { saved = listSaved(); savedReadAt = SystemClock.elapsedRealtime(); savedRead = true }
+        // Deep Doze taken off by a run of this app that died before it gave it back
+        if (prefs.getBoolean("doze_lifted", false)) exec.execute { dozeBack("left by an earlier run") }
         evaluate("start")
+    }
+
+    /**
+     * The radio went on or off and the rule had not asked for it. With the host's screen on, the rule wanting the
+     * other state for the switch alone (not the hotspot, a call, a set-up) and no hotspot change around it, that was
+     * its owner in Android's own settings: the switch follows, [HAND_MS] later if it still stands (a hotspot started
+     * on the host's screen takes Wi-Fi down first on many phones, and is known by then). True: taken care of here.
+     */
+    private fun byHand(on: Boolean): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        if (askedOn == on && now - askedAt < 10_000) return false                  // ours
+        if (now - hotspotChangedAt < 15_000 || hotspotOn() || !paired() || inCall()) return false
+        val want = when (reason) { HostWifiMsg.Reason.AWAY -> true; HostWifiMsg.Reason.SETTING_OFF -> false; else -> return false }
+        if (want == on) return false
+        if (!runCatching { app.getSystemService(PowerManager::class.java).isInteractive }.getOrDefault(false)) return false
+        Log.i(TAG, "host Wi-Fi turned ${if (on) "on" else "off"} with the host's screen on: looking again in ${HAND_MS / 1000.0} s")
+        WakeAlarm.set(app, HAND_ALARM, HAND_MS) {
+            val still = wifiOn() == on && !hotspotOn() && !inCall() && SystemClock.elapsedRealtime() - hotspotChangedAt >= 15_000 &&
+                    SystemClock.elapsedRealtime() >= setupUntil && useWhenAway != on
+            if (still) {
+                Log.i(TAG, "host Wi-Fi: switched ${if (on) "on" else "off"} by hand on the host, the switch follows")
+                setUseWhenAway(on, remote = false)
+            } else evaluate("Wi-Fi changed")
+        }
+        return true
     }
 
     // ------------------------------------------------------------------ the rule
@@ -109,6 +160,7 @@ object HostWifi {
     fun evaluate(why: String) {
         if (!::app.isInitialized) return
         val now = SystemClock.elapsedRealtime()
+        if (why.startsWith("hotspot")) hotspotChangedAt = now
         val isNear = clientOverride ?: near()
         // Near until this moment: "away" counts from when that ended. Stamped only on checks while near, it counted from
         // the last keep-alive before (minutes apart while the host sleeps): Wi-Fi came on the instant Bluetooth went,
@@ -143,25 +195,47 @@ object HostWifi {
      * A finished scan makes Android's own network selection join a saved network.
      */
     private var kicks = 0
+    private var saidNoneSaved = false
     private fun joinKick() {
         if (reason != HostWifiMsg.Reason.AWAY || !wifiOn() || connectedSsid.isNotEmpty()) { kicks = 0; return }
+        // No saved network: nothing a scan could join (a host whose switch is on and whose owner has added none
+        // scanned every 15 minutes for good, 8 Dec 2026). A network added later starts the tries again.
+        if (noneSaved()) {
+            if (!saidNoneSaved) Log.i(TAG, "host Wi-Fi: on, no saved network to join")
+            saidNoneSaved = true; kicks = 0; return
+        }
+        if (savedRead && saved.isEmpty()) {
+            // The list is old: one may have been saved on the host's own screen since. Read, then decide.
+            exec.execute { saved = listSaved(); savedReadAt = SystemClock.elapsedRealtime(); main.post { if (!noneSaved()) joinKick() } }
+            return
+        }
+        saidNoneSaved = false
         kicks++
-        // Awake for the command and the scan it starts: Android joins a saved network when the results are in
+        // Awake for the command and the scan it starts: Android joins a saved network when the results are in. The
+        // first tries (the minute and a half after Wi-Fi came on) also lift deep Doze, where the scan would wait;
+        // the later ones leave a host in a bag its Doze, and Android's own offloaded search goes on in it.
         val w = awake("join", 20_000)
-        exec.execute { try { root("cmd wifi start-scan"); Thread.sleep(4000); refresh() } finally { w() } }
+        val early = kicks <= QUICK_TRIES
+        exec.execute {
+            val d = if (early) undoze("join") else ({})
+            try { root("cmd wifi start-scan"); Thread.sleep(if (early) 6000 else 4000); refresh() } finally { d(); w() }
+        }
         Log.i(TAG, "host Wi-Fi: not joined yet, scanning (try $kicks)")
         kickJoin()
     }
+    private const val QUICK_TRIES = 6
+    /** No network is saved, read within the last 15 minutes (the list is ours to change, but the host's own screen can too). */
+    private fun noneSaved() = savedRead && saved.isEmpty() && SystemClock.elapsedRealtime() - savedReadAt < 900_000
     /** Quick tries, then every 2 min, then every 15: a host carried in a pocket has no saved network in range for
      *  hours, and each try keeps the phone awake for its scan (Android's own background search goes on meanwhile).
      *  An armed try stays as it is: re-armed by every evaluation, the 2-minute one never came while the minutely
      *  keep-alive kept pushing it back. */
     private fun kickJoin() {
         if (connectedSsid.isNotEmpty()) { kicks = 0; return }
-        if (WakeAlarm.pending(JOIN_ALARM)) return
+        if (WakeAlarm.pending(JOIN_ALARM) || noneSaved()) return
         WakeAlarm.set(app, JOIN_ALARM, joinWait(kicks)) { joinKick() }
     }
-    internal fun joinWait(tries: Int): Long = when { tries == 0 -> 5_000L; tries < 6 -> 15_000L; tries < 12 -> 120_000L; else -> 900_000L }
+    internal fun joinWait(tries: Int): Long = when { tries == 0 -> 5_000L; tries < QUICK_TRIES -> 15_000L; tries < 12 -> 120_000L; else -> 900_000L }
 
     /** You just left (Bluetooth gone [AWAY_MS]): a hotspot nobody uses is pointless now and would keep the host off
      *  Wi-Fi (18 Oct: any unused hotspot). Only at that moment: one turned on later while away stays. */
@@ -204,6 +278,7 @@ object HostWifi {
 
     @Suppress("DEPRECATION")
     private fun setRadio(on: Boolean) {
+        askedOn = on; askedAt = SystemClock.elapsedRealtime()
         val ok = runCatching { app.getSystemService(WifiManager::class.java).setWifiEnabled(on) }.getOrDefault(false)
         if (!ok) exec.execute { root("cmd wifi set-wifi-enabled ${if (on) "enabled" else "disabled"}") }
     }
@@ -228,11 +303,13 @@ object HostWifi {
         holdForSetup()
         exec.execute {
             if (!awaitRadio()) { main.post { done(null, "Wi-Fi didn't turn on"); w() }; return@execute }
+            val d = undoze("scan")
             root("cmd wifi start-scan")
             var list = scanResults()
             // Results come when the whole scan is over: a little longer for a phone that has none yet
-            for (i in 1..14) { if (list.isNotEmpty() && i > 3) break; Thread.sleep(500); list = scanResults() }
+            for (i in 1..16) { if (list.isNotEmpty() && i > 3) break; Thread.sleep(500); list = scanResults() }
             if (list.isEmpty()) failed("scan_empty", t0)
+            d()
             val savedNames = saved.map { it.ssid }.toSet()
             val nets = list.filter { it.ssid.isNotEmpty() && !it.enterprise }
                 .groupBy { it.ssid }.map { (_, g) -> g.maxBy { it.rssi } }.sortedByDescending { it.rssi }.take(30)
@@ -252,8 +329,10 @@ object HostWifi {
         val w = awake("add", 90_000)
         holdForSetup()
         exec.execute {
+            var d = {}
             val r = runCatching {
                 if (!awaitRadio()) return@runCatching result(false, WifiAddResult.Problem.JOIN_FAILED)
+                d = undoze("add")
                 var seen = scanResults().firstOrNull { it.ssid == ssid }
                 if (seen == null) { root("cmd wifi start-scan"); for (i in 1..10) { Thread.sleep(500); seen = scanResults().firstOrNull { it.ssid == ssid }; if (seen != null) break } }
                 // Not in the scan: still try (a stuck scanner was seen on the Redmi, 18 Oct; or a hidden network).
@@ -274,7 +353,8 @@ object HostWifi {
                 result(joined, when { joined -> WifiAddResult.Problem.NONE; seen == null -> WifiAddResult.Problem.NOT_FOUND
                                       else -> WifiAddResult.Problem.JOIN_FAILED })
             }.getOrElse { Log.w(TAG, "host Wi-Fi add failed: $it"); result(false, WifiAddResult.Problem.JOIN_FAILED) }
-            saved = listSaved()
+            d()
+            saved = listSaved(); savedReadAt = SystemClock.elapsedRealtime(); savedRead = true
             Log.i(TAG, "host Wi-Fi add: ok=${r.ok} ${r.problem}")
             main.post {
                 // A network added from the phone's app is a network to use: the switch goes on with it (owners saved
@@ -292,7 +372,7 @@ object HostWifi {
         val w = awake("forget", 30_000)
         exec.execute {
             root("cmd wifi forget-network $id")
-            saved = listSaved()
+            saved = listSaved(); savedReadAt = SystemClock.elapsedRealtime(); savedRead = true
             Log.i(TAG, "host Wi-Fi: forgot network $id")
             main.post { changed(); done(); w() }
         }
@@ -310,14 +390,56 @@ object HostWifi {
         return { runCatching { if (l?.isHeld == true) l.release() } }
     }
 
+    /**
+     * Deep Doze off for a Wi-Fi job, until the returned function is called (see the top of the file). Nothing is done
+     * on a phone that is not in it. Counted: jobs overlap (a scan, then the join of the network picked from it). Given
+     * back by an alarm after 90 s whatever happens, and at the next start if this process dies first: a phone left
+     * with Doze off would drain in its drawer. Background thread (root commands).
+     */
+    private var dozeHolds = 0
+    private fun undoze(what: String): () -> Unit {
+        val pm = app.getSystemService(PowerManager::class.java)
+        synchronized(this) {
+            if (dozeHolds == 0) {
+                if (!runCatching { pm.isDeviceIdleMode }.getOrDefault(false)) return {}
+                prefs.edit().putBoolean("doze_lifted", true).commit()
+                val r = Root.sh("cmd deviceidle disable deep", 10_000)
+                // Wi-Fi hears of it by a broadcast: a moment for that, or the scan asked next is held back as well
+                for (i in 1..10) { if (!runCatching { pm.isDeviceIdleMode }.getOrDefault(false)) break; Thread.sleep(100) }
+                Thread.sleep(300)
+                Log.i(TAG, "host Wi-Fi: the phone was in deep Doze (scans wait there), lifted for the $what (${if (r.ok) "ok" else "failed: ${r.out.take(80)}"})")
+                main.post { WakeAlarm.set(app, DOZE_ALARM, 90_000) { exec.execute { dozeBack("after 90 s") } } }
+            }
+            dozeHolds++
+        }
+        var given = false
+        return {
+            val last = synchronized(this) { if (given) false else { given = true; --dozeHolds <= 0 } }
+            if (last) dozeBack("the $what is over")
+        }
+    }
+    private fun dozeBack(why: String) {
+        synchronized(this) {
+            dozeHolds = 0
+            if (!prefs.getBoolean("doze_lifted", false)) return
+            val r = Root.sh("cmd deviceidle enable deep", 10_000)
+            if (r.ok) prefs.edit().putBoolean("doze_lifted", false).commit()
+            Log.i(TAG, "host Wi-Fi: deep Doze given back ($why${if (r.ok) "" else ", failed: ${r.out.take(80)}"})")
+        }
+        main.post { WakeAlarm.cancel(app, DOZE_ALARM) }
+    }
+
     /** A set-up step that did not work, with what the phone says about its Wi-Fi: in the log and as a report. */
     private fun failed(what: String, since: Long) {
         val state = runCatching { app.getSystemService(WifiManager::class.java).wifiState }.getOrDefault(-1)
         val ms = SystemClock.elapsedRealtime() - since
-        val awakeNow = runCatching { app.getSystemService(PowerManager::class.java).isInteractive }.getOrDefault(false)
-        Log.w(TAG, "host Wi-Fi set-up: $what after $ms ms (Wi-Fi state $state, rule $reason, screen ${if (awakeNow) "on" else "off"})")
+        val pm = app.getSystemService(PowerManager::class.java)
+        val awakeNow = runCatching { pm.isInteractive }.getOrDefault(false)
+        val doze = runCatching { pm.isDeviceIdleMode }.getOrDefault(false)
+        Log.w(TAG, "host Wi-Fi set-up: $what after $ms ms (Wi-Fi state $state, rule $reason, screen ${if (awakeNow) "on" else "off"}, " +
+                "${if (doze) "in deep Doze" else "not in Doze"})")
         Diag.event("host_wifi_failed", org.json.JSONObject().put("what", what).put("ms", ms).put("wifi_state", state)
-            .put("rule", reason.name).put("screen_on", awakeNow))
+            .put("rule", reason.name).put("screen_on", awakeNow).put("doze", doze).put("doze_lifted", prefs.getBoolean("doze_lifted", false)))
     }
 
     /** Wi-Fi on for a scan or a join; kept for [SETUP_MS] after a scan so picking a network doesn't restart the radio. */
