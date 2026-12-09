@@ -166,21 +166,26 @@ class AudioBridge(private val adapter: BluetoothAdapter, private val ble: BleLin
             val maxTx = runCatching { l2cap.maxTransmitPacketSize }.getOrDefault(0).let { if (it in 64..4096) it else MAX + 2 }
             val buf = ByteArray(maxOf(maxTx, MAX + 2))
             var nextLog = SystemClock.elapsedRealtime() + 5000
+            var saidPairs = false
             try {
                 while (alive.get()) {
                     var n = 0; var frames = 0
                     val small = lean.get()
+                    // Two whole frames a write where the link is MediaTek's and not one of small packets ([LinkRadio.pairs])
+                    val pairs = !small && LinkRadio.pairs
+                    if (pairs && !saidPairs) { saidPairs = true; Log.i(TAG, "audio to the phone: two frames a write (a MediaTek link, long radio packets asked for)") }
                     qLock.lock()
                     try {
                         while (q.isEmpty() && alive.get()) ready.await(200, TimeUnit.MILLISECONDS)
                         // Lean: two frames a write, never more than two radio packets' worth. A frame from before the
                         // cap is larger and goes alone.
-                        if (small) {
+                        if (small || pairs) {
                             var left = TimeUnit.MILLISECONDS.toNanos(LeanAudio.PAIR_WAIT_MS)
                             while (q.size < 2 && alive.get() && left > 0) left = ready.awaitNanos(left)
                         }
                         val room = if (small) LeanAudio.WRITE else maxTx
-                        while (q.isNotEmpty() && (n == 0 || n + q.first().size <= room)) {
+                        // (pairs: two and no more while the link keeps up; a backlog still shares a write, as ever)
+                        while (q.isNotEmpty() && (n == 0 || n + q.first().size <= room) && !(pairs && frames >= 2 && q.size < 2)) {
                             val f = q.removeFirst(); System.arraycopy(f, 0, buf, n, f.size); n += f.size; frames++
                         }
                     } finally { qLock.unlock() }

@@ -89,6 +89,27 @@ class HciRingTest {
         assertEquals("", HciRing.buffers(HciRing.records(File().completed(0.0, H, 1).bytes())))
     }
 
+    @Test fun whatTheChipSaysOfItself() {
+        val f = File()
+        // LE features with the longer-packets bit (0x20 of the first byte), a maximum of 27 bytes each way, links started at 27
+        f.event(0.0, 0x0e, 1, *f.le(0x2003), 0, 0x3d, 0, 0, 0, 0, 0, 0, 0)
+        f.event(1.0, 0x0e, 1, *f.le(0x202f), 0, *f.le(27), *f.le(328), *f.le(27), *f.le(328))
+        f.event(2.0, 0x0e, 1, *f.le(0x2023), 0, *f.le(27), *f.le(328))
+        assertEquals("lists longer packets, can send 27 B / 328 us, take 27 B / 328 us, starts links at 27 B", HciRing.chip(HciRing.records(f.bytes())))
+        // a chip that does not know the question (status 1), and one whose features leave the bit out
+        val no = File().event(0.0, 0x0e, 1, *f.le(0x202f), 1).event(1.0, 0x0e, 1, *f.le(0x2003), 0, 0x1d, 0, 0, 0, 0, 0, 0, 0)
+        assertEquals("does not list longer packets, refuses to say its longest packet (status 1)", HciRing.chip(HciRing.records(no.bytes())))
+        assertEquals("", HciRing.chip(HciRing.records(File().completed(0.0, H, 1).bytes())))
+    }
+
+    @Test fun theLongestPacketALinkHandedUp() {
+        val f = File()
+        f.data(0.0, true, H, 23).data(10.0, true, H, 150).data(20.0, false, H, 247).data(30.0, true, H + 1, 600)
+        val recs = HciRing.records(f.bytes())
+        assertEquals(154, HciRing.longestIn(recs, setOf(H)))          // its L2CAP length and the 4-byte header before it
+        assertEquals(0, HciRing.longestIn(recs, setOf(H + 2)))
+    }
+
     /** Ten seconds of a stream: a packet every 10 ms, the chip reporting [perReport] of them every [reportMs]. */
     private fun stream(reportMs: Double, perReport: Int, seconds: Int = 10): File {
         val f = File()

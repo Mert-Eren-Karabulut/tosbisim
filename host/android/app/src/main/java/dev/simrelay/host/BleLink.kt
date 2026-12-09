@@ -253,6 +253,28 @@ class BleLink(
         main.postDelayed({ runCatching { gatt?.readPhy(d) } }, 2_000)
     }
 
+    /**
+     * Long radio packets for the link, asked through the one door an app has: an MTU request on its client role.
+     *
+     * A Bluetooth LE link starts with radio packets of 27 bytes, and a frame of call audio with its headers is 30 to
+     * 45: two packets each. The length grows only when a chip is told to (LE Set Data Length), and Android's Bluetooth
+     * tells it at one moment alone, when an MTU exchange ends: on Android 14 and later, with the MTU an app on this
+     * phone asked for, and 27 bytes when none did (gatt_cl.cc: max_user_mtu). Most chips lengthen their packets
+     * anyway, at the other side's request. MediaTek's do not: they stay at what their own host last told them (the
+     * same finding in Linux, "Bluetooth: request LE data length for MT7922", Nov 2026). A Redmi Note 8 Pro's chip says
+     * it can send 251 bytes, starts every link at 27, and went to 251 within 60 ms of its Android 11 asking (9 Dec
+     * 2026, read from its HCI log); the same phone on Android 15 and a Galaxy A13 on Android 14 were only ever seen
+     * asking for 27, and their owners' phones got 52 to 72% of a call's audio.
+     *
+     * So this app asks: the largest MTU, once per client role. The stack then asks the chip for up to 251 bytes on
+     * every Android version (11 to 13: at the end of the exchange; 14 and later: for the MTU asked here), and a later
+     * request for less is not passed on. On a link that has long packets already nothing changes.
+     */
+    private fun askLongPackets(g: BluetoothGatt) {
+        val ok = runCatching { g.requestMtu(517) }.getOrDefault(false)
+        if (!ok) Log.w(TAG, "client role: the MTU request for long radio packets was refused")
+    }
+
     private fun applyPriority(d: BluetoothDevice) {
         val prio = if (wantHigh) BluetoothGatt.CONNECTION_PRIORITY_HIGH else BluetoothGatt.CONNECTION_PRIORITY_BALANCED
         val existing = clients[d.address]
@@ -277,6 +299,7 @@ class BleLink(
                 if (newState == BluetoothProfile.STATE_CONNECTED) {
                     val p = if (wantHigh) BluetoothGatt.CONNECTION_PRIORITY_HIGH else BluetoothGatt.CONNECTION_PRIORITY_BALANCED
                     Log.i(TAG, "client role up; connection priority ${if (wantHigh) "HIGH" else "BALANCED"} -> ${g.requestConnectionPriority(p)}")
+                    askLongPackets(g)
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                     clients.remove(d.address, g); g.close()
                     // Our own client role was what kept the link listed: the iPhone's disconnect was real. Ignored, it left
@@ -287,6 +310,9 @@ class BleLink(
                         linkDown(d)
                     }
                 }
+            }
+            override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
+                Log.i(TAG, "client role: MTU $mtu (status $status): this phone's Bluetooth has asked its chip for long radio packets")
             }
             // Hidden in the SDK stubs but invoked by the framework (same signature = override at runtime).
             @Suppress("unused")
@@ -462,7 +488,9 @@ class BleLink(
                 if (on) {
                     resetStream(device.address); onLink(device, true)
                     // Subscribed during a call: the fast interval applies to it too (it was only asked for on a change)
-                    if (wantHigh) applyPriority(device)
+                    // In a call: its fast rate. Always: the client role itself, which asks for long radio packets as it
+                    // comes up ([askLongPackets]); before, a link had none until its first call
+                    if (wantHigh || clients[device.address] == null) applyPriority(device)
                 }
             }
             if (responseNeeded) gatt?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)

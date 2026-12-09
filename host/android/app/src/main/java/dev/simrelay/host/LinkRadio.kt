@@ -130,6 +130,17 @@ object LinkRadio {
      */
     val smallPackets: Boolean get() = smallForced || small == true
 
+    /**
+     * Two whole frames of call audio a write: on a MediaTek host whose link is not one of small packets. In its bad
+     * stretches such a chip passed about one write per connection slot (15 ms: 62 to 66 a second where a call makes
+     * 100; a Galaxy A13, Nov 2026, a Galaxy A31, 9 Dec 2026). With 27-byte packets a pair of whole frames is three or
+     * four radio packets and gained nothing, so those links got lean audio ([LeanAudio]). With the long packets the
+     * host now asks for (BleLink.askLongPackets) a pair is one radio packet, 50 a second, at the call's full bit rate.
+     * A link the record still proves small stays lean. adb debug: AUDIO_LEAN --ez pairs true|false.
+     */
+    val pairs: Boolean get() = pairsForced ?: (mediatek && !smallPackets)
+    @Volatile var pairsForced: Boolean? = null
+
     /** For a call's numbers: "yes", "no", "?" (no record ever said), "forced". */
     fun smallText(): String = when { smallForced -> "forced"; small == null -> "?"; small == true -> "yes"; else -> "no" }
 
@@ -153,6 +164,8 @@ object LinkRadio {
 
     @Volatile private var links: Map<Int, HciRing.Link> = emptyMap()
     @Volatile private var buffers = ""
+    @Volatile private var chip = ""                 // [HciRing.chip], kept: its answers leave the record with time
+    @Volatile private var longestIn = 0             // [HciRing.longestIn], the most seen since the app started
     @Volatile private var linkLooked = false
 
     private val MTK = Regex("""\bmt\d{4}""", RegexOption.IGNORE_CASE)
@@ -186,12 +199,15 @@ object LinkRadio {
         if (recs.isEmpty()) return@runCatching Look(scans, null, "record not readable (${HciRing.probe(file)}$stale)", "")
         links = HciRing.links(recs, links)
         HciRing.buffers(recs).let { if (it.isNotEmpty()) buffers = it }
+        HciRing.chip(recs).let { if (it.isNotEmpty()) chip = it }
+        longestIn = maxOf(longestIn, HciRing.longestIn(recs, links.keys))
         val s = HciRing.sending(recs)
         val agreed = s?.let { links[it.handle] } ?: links.values.singleOrNull()
         learned(agreed)
         // With how many links share the chip: its room is divided between them
         val link = agreed?.text().orEmpty() +
-            (if (buffers.isEmpty()) "" else ", chip room $buffers") + (if (links.size > 1) ", ${links.size} links up" else "")
+            (if (buffers.isEmpty()) "" else ", chip room $buffers") + (if (links.size > 1) ", ${links.size} links up" else "") +
+            (if (chip.isEmpty()) "" else ", chip $chip") + (if (longestIn > 0) ", longest packet in $longestIn B" else "")
         Look(scans, s, (s?.text() ?: "no data sent") + " | ${HciRing.size(recs)}${if (how.isEmpty()) "" else ", $how"}$stale", link.removePrefix(", "))
     }.getOrElse { Look("", null, "failed: ${it.javaClass.simpleName}", "") }
 

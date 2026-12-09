@@ -155,7 +155,7 @@ object CallAudioCheck {
             // in the first (quiet stretches would pass), one in packets doesn't (a Galaxy A13, 11 Nov 2026)
             .put("bytes_per_frame", if (b.framesOut > 0) b.bytesOut / b.framesOut else -1).put("blocked_ms", b.blockedMs)
             // Whether the link sends in small radio packets, and what going lean for it did ([LeanAudio])
-            .put("link_small", LinkRadio.smallText()).put("lean", b.lean())
+            .put("link_small", LinkRadio.smallText()).put("lean", b.lean()).put("pairs", LinkRadio.pairs)
         last = detail; lastAt = android.os.SystemClock.elapsedRealtime()
         // As words, not JSON: the report's scrubber blanks quoted strings, and this line then read {"<…>":"<…>", …}
         // (the daemon's totals are a few lines before this one: "daemon <- AUDIO? -> OK …")
