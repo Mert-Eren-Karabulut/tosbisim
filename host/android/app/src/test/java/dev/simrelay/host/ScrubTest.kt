@@ -3,6 +3,7 @@ package dev.simrelay.host
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** What leaves the phone in a diagnostics report: nothing personal, the technical content intact. */
@@ -43,5 +44,23 @@ class ScrubTest {
         val parts = utf8Chunks(log, 2_800)
         assertEquals(log, parts.joinToString(""))
         for (p in parts) assertFalse(p.toByteArray().size > 2_800)
+    }
+
+    @Test fun everyPartOfTheHostsAnswerFitsItsFrame() {
+        val log = "x".repeat(9_000)
+        // Small facts: the first part is a whole one
+        diagnosticsParts(log, 300).let { p -> assertEquals(2_800, p[0].length); assertEquals(log, p.joinToString("")) }
+        // The facts of a host with a last call (1 329 bytes made a 4 129-byte frame, 9 Dec 2026): the first part shrinks
+        diagnosticsParts(log, 1_329).let { p ->
+            assertTrue(p[0].length + 1_329 + 96 <= 4_096); assertTrue(p.drop(1).all { it.length <= 2_800 }); assertEquals(log, p.joinToString("")) }
+        // Facts that fill a frame: no log beside them
+        diagnosticsParts(log, 3_800).let { p -> assertEquals("", p[0]); assertEquals(log, p.joinToString("")) }
+        assertEquals(listOf(""), diagnosticsParts("", 500))
+        // Facts beyond a frame lose the last call's long fields, then the call
+        val big = org.json.JSONObject().put("model", "m").put("last_call", org.json.JSONObject().put("phy_log", "p".repeat(5_000)).put("seconds", 30))
+        val kept = org.json.JSONObject(factsThatFit(big))
+        assertEquals(30, kept.getJSONObject("last_call").getInt("seconds")); assertTrue(!kept.getJSONObject("last_call").has("phy_log"))
+        val huge = org.json.JSONObject().put("last_call", org.json.JSONObject().put("seconds", "s".repeat(6_000)))
+        assertTrue(!org.json.JSONObject(factsThatFit(huge)).has("last_call"))
     }
 }

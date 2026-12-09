@@ -69,6 +69,11 @@ object CallRegistry {
             clientUuids[id] = pd.first
             pendingDial = null
             own(call, id)
+            // Hung up on the phone before this call existed ([cancelDial]): over before it rings anywhere
+            if (cancelledDials.remove(pd.first) != null) {
+                Log.i(TAG, "call $id: its dial was cancelled on the phone before it existed: ending it")
+                runCatching { call.disconnect() }
+            }
         } else if (key(call) in prefs.getStringSet("owned", emptySet()).orEmpty()) {
             owned.add(id)                                   // the iPhone's call, from before this process started
             Log.i(TAG, "call $id: the phone's, from before a host restart")
@@ -181,6 +186,7 @@ object CallRegistry {
     fun snapshot(): List<CallEvent> = byId.values.map { event(it) }
 
     fun action(a: CallAction): String? {
+        if (a.callId.isEmpty() && a.clientCallUuid.isNotEmpty() && a.action == CallAction.Action.HANG_UP) return cancelDial(a.clientCallUuid)
         val call = byId[a.callId] ?: return "no such call ${a.callId}"
         Log.i(TAG, "client action ${a.action} on ${a.callId}")
         when (a.action) {
@@ -192,6 +198,26 @@ object CallRegistry {
             CallAction.Action.DTMF -> a.dtmf.firstOrNull()?.let { call.playDtmfTone(it); call.stopDtmfTone() }
             else -> return "bad action ${a.action}"
         }
+        return null
+    }
+
+    /**
+     * The phone hung up a call it had asked for before this host had told it of that call (CallAction.client_call_uuid).
+     * Its hang-up used to wait for the call's first event and come back from the phone after it: a second and more in
+     * which the host went on dialling, long enough for the other side to see a call from someone who had hung up at
+     * once ("I tapped call, hung up right away, and he rang back: you called me", 9 Dec 2026). Now the call ends where
+     * it stands, or the moment it exists.
+     */
+    private val cancelledDials = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    fun cancelDial(uuid: String): String? {
+        val now = System.currentTimeMillis()
+        cancelledDials.entries.removeAll { now - it.value > 60_000 }
+        val id = clientUuids.entries.firstOrNull { it.value == uuid }?.key
+        val call = id?.let { byId[it] }
+        if (call != null) { Log.i(TAG, "call $id: hung up on the phone before it heard of it: ending it"); runCatching { call.disconnect() }; return null }
+        if (pendingDial?.first != uuid) return "no such call"
+        Log.i(TAG, "the phone cancelled its dial before the call existed: it ends when it appears")
+        cancelledDials[uuid] = now
         return null
     }
 

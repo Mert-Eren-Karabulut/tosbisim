@@ -793,12 +793,13 @@ object Relay {
     private fun sendDiagnostics(d: Peer, maxBytes: Int) = Thread {
         val t0 = SystemClock.elapsedRealtime()
         val log = Diag.recentLog(if (maxBytes in 1..32_000) maxBytes else 16_000, fast = true)
-        val facts = Diag.facts("event").apply {
+        val facts = factsThatFit(Diag.facts("event").apply {
             remove("install_id"); remove("kind")
             Compat.bleCaps(app)?.let { put("ble", it) }
             CallAudioCheck.lastForReport()?.let { put("last_call", it) }     // the last call's audio numbers, poor or not
-        }.toString()
-        val parts = utf8Chunks(log, 2_800).ifEmpty { listOf("") }
+        })
+        // Each part one frame: the first holds the facts and what of the log they leave room for
+        val parts = diagnosticsParts(log, facts.toByteArray().size)
         parts.forEachIndexed { i, chunk ->
             val m = dev.simrelay.protocol.v1.Diagnostics.newBuilder().setLog(chunk).setPart(i + 1).setParts(parts.size)
             if (i == 0) m.setFactsJson(facts)

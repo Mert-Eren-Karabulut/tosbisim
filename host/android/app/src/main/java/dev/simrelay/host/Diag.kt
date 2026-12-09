@@ -309,6 +309,33 @@ object LogTrim {
 }
 
 /** [s] cut into pieces of at most [max] UTF-8 bytes (a frame limit is in bytes; "…" alone is 3). */
+/**
+ * The log parts of the host's answer to a problem report, each to go in one frame (4096 bytes at most), the first
+ * together with the facts. The facts used to ride on a full first part whatever their size: with a last call's numbers
+ * in them they passed 1200 bytes, that frame passed the limit and was dropped ("DIAGNOSTICS is 4129 bytes: too big to
+ * send, dropped"), and the phone waited its 25 s for a part that never came: "the send button doesn't work at the first
+ * tap" (7 Dec 2026), a report without the host's side, twice in three days. So the first part gets what the facts leave,
+ * and none of the log when they leave too little. [factsBytes]: the facts' size in UTF-8. Pure (ScrubTest).
+ */
+fun diagnosticsParts(log: String, factsBytes: Int, frame: Int = 4096): List<String> {
+    val room = frame - 96                                  // the envelope and the message's own fields
+    val first = (room - factsBytes).coerceAtMost(2_800)
+    if (first < 400) return listOf("") + utf8Chunks(log, 2_800)
+    val head = utf8Chunks(log, first).firstOrNull().orEmpty()
+    return listOf(head) + utf8Chunks(log.substring(head.length), 2_800)
+}
+
+/** What of [facts] fits one frame beside nothing else: the last call's longest fields go first, then the call itself. */
+fun factsThatFit(facts: org.json.JSONObject, max: Int = 3_900): String {
+    fun size() = facts.toString().toByteArray().size
+    if (size() <= max) return facts.toString()
+    facts.optJSONObject("last_call")?.let { c ->
+        for (k in listOf("phy_log", "hci", "bt_scans", "daemon", "hci_link", "bridge")) { c.remove(k); if (size() <= max) return facts.toString() }
+    }
+    facts.remove("last_call")
+    return facts.toString()
+}
+
 fun utf8Chunks(s: String, max: Int): List<String> {
     val out = mutableListOf<String>()
     var start = 0; var bytes = 0; var i = 0

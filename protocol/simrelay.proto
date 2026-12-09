@@ -254,6 +254,10 @@ message CallAction {
   Action action = 2;
   enum Action { ACTION_UNSPECIFIED = 0; ANSWER = 1; REJECT = 2; HANG_UP = 3; HOLD = 4; UNHOLD = 5; DTMF = 6; }
   string dtmf = 3;               // for DTMF: one of 0-9 * # A-D
+  // HANG_UP with no call_id: the call this client asked for with Dial.client_call_uuid and has not heard of yet.
+  // The host ends it the moment it exists (a host from before this field answers NO_SUCH_CALL; the client then
+  // hangs up at the call's first CallEvent, as it always did).
+  string client_call_uuid = 4;
 }
 
 message Dial {
