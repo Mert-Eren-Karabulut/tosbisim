@@ -179,6 +179,19 @@ static uint16_t g_jb_highest;
 static int g_jb_started;        // seen first packet
 static int g_jb_playing;        // past the prime threshold
 static int g_jb_win_min = 1000, g_jb_win_n, g_jb_trim;   // adaptive latency: min depth per window, frames to drop
+// What the buffer keeps at its lowest point follows the link's own pauses (the phone apps' JbFloor, where the numbers
+// are): the longest pause between two arrivals of the last 30 s, in frames. The two-second trim used to cut away,
+// before the next pause, the frames the last one had left in hand: phones' audio arrived whole but in bursts and
+// 54 to 152 frames of every 500 were thrown away to "catch up" (Galaxy J7 hosts, 7 Dec 2026), the far end hearing
+// the gaps ("from_phone" is the most common word in the hosts' poor-call reports).
+#define JBF_WINDOW_MS 10000
+#define JBF_QUIET 3             // up to 30 ms between arrivals is a link's ordinary step
+#define JBF_LONGEST 100         // longer than a second is not a pause of the link (a hold, a path that went away)
+#define JBF_MOST 30             // never more than 300 ms held for this
+#define JBF_HEADROOM 6          // frames over the floor before the hard cap drops
+#define JBF_TRIM_EVERY 10       // one trimmed frame per this many pulls: the buffer shrinks over a second, not in a jump
+static int g_jbf_gap[3];        // this window and the two before it
+static int64_t g_jbf_window_at, g_jbf_last_at;
 
 // Call lifecycle.
 static volatile int g_call_running = 0;
@@ -209,6 +222,7 @@ static unsigned g_st_played, g_st_depth_max;
 // Measured time audio spends in our buffers (sums over the 5 s window): jitter-buffer depth at each pull, frames
 // queued in the inject PCM after each write, frames waiting in the capture PCM before each read.
 static double g_st_jb_sum;
+static int g_st_floor;          // what the jitter buffer keeps now, in frames (jbf_keep)
 static unsigned g_st_jb_n, g_st_reopen;
 // The most bytes one frame of the caller's audio may take (FRAME_MAX), 0 = no cap. For a Bluetooth link that carries
 // two 27-byte radio packets per connection slot and no more: two capped frames then fit one slot (a Galaxy A13 host,
@@ -253,12 +267,34 @@ static void client_send(const uint8_t *buf, int len) {
 
 // ------------------------------------------------------------------ jitter buffer
 
+static int64_t jbf_now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000; }
+static void jbf_reset(void) { g_jbf_gap[0] = g_jbf_gap[1] = g_jbf_gap[2] = 0; g_jbf_window_at = g_jbf_last_at = 0; }   // lock held
+static void jbf_arrived(int64_t now) {                                                                            // lock held
+    if (!g_jbf_window_at) g_jbf_window_at = now;
+    for (int i = 0; i < 3 && now - g_jbf_window_at >= JBF_WINDOW_MS; i++) {
+        g_jbf_gap[2] = g_jbf_gap[1]; g_jbf_gap[1] = g_jbf_gap[0]; g_jbf_gap[0] = 0; g_jbf_window_at += JBF_WINDOW_MS;
+    }
+    if (now - g_jbf_window_at >= JBF_WINDOW_MS) g_jbf_window_at = now;
+    if (g_jbf_last_at) {
+        int g = (int)((now - g_jbf_last_at + 5) / 10);
+        if (g >= 1 && g <= JBF_LONGEST && g > g_jbf_gap[0]) g_jbf_gap[0] = g;
+    }
+    g_jbf_last_at = now;
+}
+static int jbf_keep(void) {                                                                                       // lock held
+    int p = g_jbf_gap[0] > g_jbf_gap[1] ? g_jbf_gap[0] : g_jbf_gap[1];
+    if (g_jbf_gap[2] > p) p = g_jbf_gap[2];
+    if (p <= JBF_QUIET) return JB_KEEP;
+    return p < JBF_MOST ? p : JBF_MOST;
+}
+
 static void jb_reset(void) {
     pthread_mutex_lock(&g_jb_lock);
     memset(g_jb_valid, 0, sizeof(g_jb_valid));
     g_jb_started = g_jb_playing = 0;
     g_jb_win_min = 1000; g_jb_win_n = 0; g_jb_trim = 0;
     g_jb_next = g_jb_highest = 0;
+    jbf_reset();
     pthread_mutex_unlock(&g_jb_lock);
 }
 
@@ -271,6 +307,7 @@ static void jb_put(uint16_t seq, const uint8_t *data, int len) {
     static unsigned consecutive_late;
     if (len <= 0 || len > MAX_PACKET) return;
     pthread_mutex_lock(&g_jb_lock);
+    jbf_arrived(jbf_now_ms());
     if (!g_jb_started) { g_jb_started = 1; g_jb_next = seq; g_jb_highest = seq - 1; }
     if ((int16_t)(seq - g_jb_next) < 0) {          // older than the next frame to play
         g_st_late++;
@@ -329,18 +366,22 @@ static int jb_take(uint8_t *out, int *outlen, int *mode) {
         g_st_plc++; g_tot_plc++;
     }
     g_jb_next = next + 1;
-    // Adaptive latency: if even the window's minimum depth exceeded JB_KEEP, that much buffering was never
-    // needed -> trim it one frame per pull. Converges to the jitter BLE actually has.
+    // Adaptive latency: if even the window's minimum depth exceeded what is kept, that much buffering was never
+    // needed -> trim it, a frame every JBF_TRIM_EVERY pulls. What is kept: JB_KEEP on a link without pauses, else
+    // the link's longest pause of the last 30 s (jbf_keep).
+    int keep = jbf_keep();
+    int most = JB_MAX > keep + JBF_HEADROOM ? JB_MAX : keep + JBF_HEADROOM;
+    g_st_floor = keep;
     int d = jb_depth();
     g_st_jb_sum += d < 0 ? 0 : d; g_st_jb_n++;
     if (d < g_jb_win_min) g_jb_win_min = d;
     if (++g_jb_win_n >= JB_WINDOW) {
-        if (g_jb_win_min > JB_KEEP) g_jb_trim = g_jb_win_min - JB_KEEP;
+        if (g_jb_win_min > keep) g_jb_trim = g_jb_win_min - keep;
         g_jb_win_min = 1000; g_jb_win_n = 0;
     }
-    if (g_jb_trim > 0 && jb_depth() > JB_KEEP) { g_jb_valid[g_jb_next & JB_MASK] = 0; g_jb_next++; g_jb_trim--; g_st_catchup++; }
-    // Hard cap: above JB_MAX buffered, drop one frame per pull (gentle; never a jump).
-    if (jb_depth() > JB_MAX) {
+    if (g_jb_trim > 0 && g_jb_win_n % JBF_TRIM_EVERY == 0 && jb_depth() > keep) { g_jb_valid[g_jb_next & JB_MASK] = 0; g_jb_next++; g_jb_trim--; g_st_catchup++; }
+    // Hard cap: above JB_MAX buffered (or the floor and its headroom), drop one frame per pull (gentle; never a jump).
+    if (jb_depth() > most) {
         g_jb_valid[g_jb_next & JB_MASK] = 0;
         g_jb_next++;
         g_st_catchup++;
@@ -906,10 +947,10 @@ static void *capture_main(void *arg) {
             struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
             double s = (now.tv_sec - t0.tv_sec) + (now.tv_nsec - t0.tv_nsec) / 1e9;
             LOGI("audio 5s: sent=%u txdrop=%u recv=%u fec=%u plc=%u late=%u catchup=%u caperr=%u peak=%d played=%u depthmax=%u (%.1f fps) "
-                 "| held: jb=%.1fms reopen=%u (tune prime=%d keep=%d period=%d)",
+                 "| held: jb=%.1fms floor=%dms reopen=%u (tune prime=%d keep=%d period=%d)",
                  g_st_sent, g_st_txdrop, g_st_recv, g_st_fec, g_st_plc, g_st_late, g_st_catchup, g_st_caperr, g_st_peak,
                  g_st_played, g_st_depth_max, frames / s,
-                 g_st_jb_n ? g_st_jb_sum / g_st_jb_n * 10.0 : -1.0, g_st_reopen,
+                 g_st_jb_n ? g_st_jb_sum / g_st_jb_n * 10.0 : -1.0, g_st_floor * 10, g_st_reopen,
                  g_jb_prime, g_jb_keep, g_play_period);
             g_st_jb_sum = 0; g_st_jb_n = 0; g_st_reopen = 0;
             g_st_sent = g_st_txdrop = g_st_recv = g_st_fec = g_st_plc = g_st_late = g_st_catchup = g_st_caperr = 0;
@@ -1125,6 +1166,10 @@ void audio_call_begin(const audio_cfg_t *cfg) {
     g_step_ready = 0; g_step_rate = 0; g_play_open = 0; g_tot_steps = 0;
     g_voice_held_before = 0; g_voice_at = 0; g_voice_rate = 0;
     jb_reset();
+    // A call's first "audio 5s" line counts this call alone (the counters kept the last call's tail since its last line)
+    g_st_jb_sum = 0; g_st_jb_n = 0; g_st_reopen = 0;
+    g_st_sent = g_st_txdrop = g_st_recv = g_st_fec = g_st_plc = g_st_late = g_st_catchup = g_st_caperr = 0;
+    g_st_peak = 0; g_st_played = 0; g_st_depth_max = 0;
     g_call_running = 1;
     g_cap_started = pthread_create(&g_cap_t, NULL, capture_main, NULL) == 0;
     if (!g_cap_started) LOGE("capture thread: %s", strerror(errno));

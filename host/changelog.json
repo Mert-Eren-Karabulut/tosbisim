@@ -1,5 +1,11 @@
 [
   {
+    "version": "0.12.62",
+    "code": 98,
+    "en": "Call sound over Bluetooth: when the Bluetooth link paused for a moment (most often while the host's hotspot is busy on 2.4 GHz), the host cut pieces out of your voice to catch up, and the other side heard gaps. The host now keeps as much sound in hand as the link's own pauses need, and lets it go again when the link calms down.",
+    "tr": "Bluetooth üzerinden arama sesi: Bluetooth bağlantısı bir an durakladığında (çoğunlukla ana cihazın erişim noktası 2,4 GHz'de yoğunken) ana cihaz arayı kapatmak için sesinizden parçalar atıyor, karşı taraf kesinti duyuyordu. Ana cihaz artık bağlantının kendi duraklamalarının gerektirdiği kadar sesi elde tutuyor; bağlantı sakinleşince bunu yeniden bırakıyor."
+  },
+  {
     "version": "0.12.61",
     "code": 97,
     "en": "Charge limit: the host now compares the battery level its charging control reads with the level Android shows, and goes by the lower one. A reading that is too high can then no longer keep the charger off and leave a host draining while plugged in.",

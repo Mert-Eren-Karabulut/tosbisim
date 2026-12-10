@@ -185,7 +185,9 @@ class HostService : Service() {
                 if (intent.hasExtra("small")) LinkRadio.smallForced = intent.getBooleanExtra("small", false)
                 if (intent.hasExtra("always")) LeanAudio.always = intent.getBooleanExtra("always", false)
                 if (intent.hasExtra("pairs")) LinkRadio.pairsForced = intent.getBooleanExtra("pairs", false)
-                Log.i(TAG, "AUDIO_LEAN: small packets ${LinkRadio.smallText()}, lean on every host ${LeanAudio.always}, pairs ${LinkRadio.pairs}")
+                if (intent.hasExtra("pack")) LinkRadio.packForced = intent.getIntExtra("pack", 0).takeIf { it in 1..6 }
+                if (intent.hasExtra("slow")) BleLink.slowForced = intent.getBooleanExtra("slow", false)
+                Log.i(TAG, "AUDIO_LEAN: small packets ${LinkRadio.smallText()}, lean on every host ${LeanAudio.always}, pairs ${LinkRadio.pairs}, frames a write ${LinkRadio.pack}, calls on the idle interval ${BleLink.slowForced}")
             }
             // adb debug: what a pairing that brought no Hello would report now (its steps, the chip's record), into the log
             "PAIR_LOOK" -> PairWatch.debug()

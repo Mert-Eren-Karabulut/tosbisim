@@ -141,6 +141,10 @@ object LinkRadio {
     val pairs: Boolean get() = pairsForced ?: (mediatek && !smallPackets)
     @Volatile var pairsForced: Boolean? = null
 
+    /** Frames a write to the phone: 2 with [pairs], else 1. adb debug: AUDIO_LEAN --ei pack N (0 = as the host decides). */
+    val pack: Int get() = packForced ?: if (pairs) 2 else 1
+    @Volatile var packForced: Int? = null
+
     /** For a call's numbers: "yes", "no", "?" (no record ever said), "forced". */
     fun smallText(): String = when { smallForced -> "forced"; small == null -> "?"; small == true -> "yes"; else -> "no" }
 
