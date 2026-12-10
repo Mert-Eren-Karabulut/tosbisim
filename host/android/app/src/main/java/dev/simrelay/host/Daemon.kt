@@ -233,6 +233,21 @@ object Daemon {
     fun wake() = exec.execute { request("WAKE") }
     fun role(role: String, pkg: String) = exec.execute { request("ROLE $role $pkg") }
 
+    /**
+     * The battery level as Android shows it, for the daemon's charge limit (box.c box_battery; the daemon goes by the
+     * lower of this and the kernel's own, and forgets it after 20 minutes). Asked every keep-alive, sent when the
+     * level changed or ten minutes passed, and only where the daemon holds a limit.
+     */
+    fun battery(percent: Int) = exec.execute {
+        if (chargeLimit !in 50..99 || !chargeHeld) return@execute
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (percent == batterySent && now - batterySentAt < 10 * 60_000L) return@execute
+        if (request("BATTERY $percent") != null) { batterySent = percent; batterySentAt = now }
+    }
+    private var chargeHeld = false          // the daemon's last answer to CHARGE was OK (exec thread)
+    private var batterySent = -1
+    private var batterySentAt = 0L
+
     /** Charge cap. Box hears the daemon's answer, here and after every reconnect ([chargeAnswer]). */
     fun charge(percent: Int) = exec.execute {
         chargeLimit = percent
@@ -244,6 +259,8 @@ object Daemon {
     private fun chargeAnswer(reply: String?) {
         if (reply == null) return
         val ok = reply.startsWith("OK")
+        chargeHeld = ok
+        batterySent = -1                                                 // a daemon that may be new: tell it the level again
         main.post { Box.chargeAnswered(ok) }
     }
 

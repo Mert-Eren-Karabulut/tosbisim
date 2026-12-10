@@ -1,5 +1,11 @@
 [
   {
+    "version": "0.12.61",
+    "code": 97,
+    "en": "Charge limit: the host now compares the battery level its charging control reads with the level Android shows, and goes by the lower one. A reading that is too high can then no longer keep the charger off and leave a host draining while plugged in.",
+    "tr": "Şarj sınırı: ana cihaz artık şarj denetiminin okuduğu pil seviyesini Android'in gösterdiği seviyeyle karşılaştırıyor ve düşük olana göre davranıyor. Böylece olduğundan yüksek bir okuma şarj girişini kapalı tutamıyor ve ana cihaz prize takılıyken boşalmıyor."
+  },
+  {
     "version": "0.12.60",
     "code": 96,
     "en": "Problem reports: the host's side of a report sent from your phone could get lost, and \"Send report\" then seemed to do nothing for half a minute. One piece of the host's answer was too large to send whenever the host had a recent call to describe; every piece now fits. Cancelled calls: a call you started and hung up at once could still ring the other side, because your hang-up only reached the host after it had begun dialling. With the updated phone app the host now ends such a call the moment it exists. The host's own setup screen shows the clock and status icons in dark on its light background also on Xiaomi phones with Android 11, where they were white and unreadable.",

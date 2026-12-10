@@ -836,7 +836,12 @@ object Relay {
             Bg.guard("keep-alive: roles") { guardSmsRole(); guardDialerRole() }
             Bg.guard("keep-alive: self-repair") { Onboarding.selfHeal(app) }
             Bg.guard("keep-alive: reports") { Diag.retry() }  // reports queued while offline
-            Bg.guard("keep-alive: daemon") { if (Box.blocksPowerKey) Daemon.powerKey(true) }  // the daemon's dead-man: an unconfirmed block lapses in 15 min
+            Bg.guard("keep-alive: daemon") {
+                if (Box.blocksPowerKey) Daemon.powerKey(true)    // the daemon's dead-man: an unconfirmed block lapses in 15 min
+                // The level Android shows, for the charge limit: the daemon goes by the lower of this and the kernel's own
+                val level = app.getSystemService(BatteryManager::class.java).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+                if (level in 0..100) Daemon.battery(level)
+            }
             Bg.guard("keep-alive: send") { broadcast(Envelope.newBuilder().setKeepAlive(KeepAlive.newBuilder().setN(++kaN))) }
             main.postDelayed(this, KEEPALIVE_MS)
         }

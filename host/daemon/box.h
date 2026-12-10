@@ -8,6 +8,7 @@ int box_role(const char *role, const char *pkg);
 const char *box_charge_node(void);              // "cap+cut" / "cap" / "cut", NULL if no charge control
 int box_charge(int percent);                    // 0 ok, -1 failed, -2 unsupported (persisted)
 void box_charge_init(void);                     // release the input cut, re-apply the saved limit
+void box_battery(int percent);                  // the level Android shows (from the app): the lower of it and the kernel's decides
 void box_charge_check(void);                    // hold the limit (on battery events and periodically)
 void box_charge_shutdown(void);                 // release the input cut
 int box_uevent_open(void);                      // netlink socket for power_supply events

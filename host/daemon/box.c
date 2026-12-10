@@ -203,12 +203,34 @@ const char *box_charge_node(void) {
     return cap && cut ? "cap+cut" : cap ? "cap" : cut ? "cut" : NULL;
 }
 
+// The battery level as Android shows it, told by the host app every minute or so (BATTERY <percent>). The kernel's
+// own node is what this file went by alone, and nothing says the two always agree: a gauge that reads high while the
+// phone's real level falls would hold the charger off for good, which is what a host that sat at 10 % on its charger
+// for a night looked like (9 Dec 2026; its report could not show which reading was wrong, so this is the guard, not a
+// proven cause). The lower of the two decides: a doubt ends in charging. Android's word counts for 20 minutes.
+static int g_app_level = -1;
+static long g_app_level_at = 0;
+void box_battery(int percent) {
+    if (percent < 0 || percent > 100) return;
+    g_app_level = percent;
+    g_app_level_at = boot_s();
+    box_charge_check();
+}
+
 void box_charge_check(void) {
     int i = cut_index();
     if (i < 0) return;
     int level = read_int(BATT_CAPACITY);
     if (level < 0) return;
     long now = boot_s();
+    if (g_app_level >= 0 && now - g_app_level_at <= 1200 && g_app_level < level) {
+        static long said = -3600;
+        if (level - g_app_level >= 10 && now - said >= 3600) {
+            said = now;
+            LOGW("battery: the kernel says %d%%, Android says %d%%: going by Android's", level, g_app_level);
+        }
+        level = g_app_level;
+    }
     // The node itself is the truth, not what this run remembers of it: with a limit of ours set, a charger input that
     // is off where the limit never wants it off (at or below the level the cut ends at, or near empty) goes back on,
     // whoever switched it off (a run of ours that lost its count, the phone's own software on the same node). A host

@@ -34,7 +34,7 @@
 //                                 audio client: for a Bluetooth link that carries very little per slot)
 //   AUDIO?         -> OK call= session= asked= silence= cap= voiced= sent= played= peak= txdrop= noclient= recv= plc=
 //                     starved= live= capms= caperr=   (this call's totals: the call test, the app's end-of-call checks)
-//   Box mode (box.c): SCREEN_OFF | WAKE | POWERKEY 1|0 | ROLE <role> <pkg> | CHARGE <percent> | CHARGE? -> OK <node>|ERR
+//   Box mode (box.c): SCREEN_OFF | WAKE | POWERKEY 1|0 | ROLE <role> <pkg> | CHARGE <percent> | CHARGE? -> OK <node>|ERR | BATTERY <percent>
 //                     NETBLOCK <uid> <0|1> (iptables chain tosbisim_block)
 //                     + the Volume Up x3 / Volume Down x3 escape gesture, reported to the app by broadcast
 // Debug client: simrelayd --client "CMD|SLEEP n|CMD..." (one connection)
@@ -1105,6 +1105,10 @@ static void handle_line(int fd, char *line) {
     } else if (strcmp(cmd, "CHARGE?") == 0) {
         const char *node = box_charge_node();
         if (node) reply(fd, "OK %s", node); else reply(fd, "ERR unsupported");
+    } else if (strcmp(cmd, "BATTERY") == 0) {           // BATTERY <percent>: the level Android shows (box.c)
+        char *s = strtok(NULL, " ");
+        if (s) box_battery(atoi(s));
+        reply(fd, "OK");
     } else if (strcmp(cmd, "CHARGE") == 0) {
         char *s = strtok(NULL, " ");
         int rc = box_charge(s ? atoi(s) : -1);
