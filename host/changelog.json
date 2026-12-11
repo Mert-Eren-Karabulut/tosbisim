@@ -1,5 +1,11 @@
 [
   {
+    "version": "0.12.63",
+    "code": 99,
+    "en": "Calls over Bluetooth: sending a problem report during a call no longer stops the call's sound for a few seconds (the host now sends its part of the report slowly while a call is on Bluetooth). The host puts two pieces of sound in each Bluetooth packet on every phone, not only on MediaTek ones, so a busy or weak link keeps up more easily. The host also notes the Bluetooth signal strength during calls, so a report shows whether the two phones heard each other well.",
+    "tr": "Bluetooth üzerinden aramalar: arama sırasında sorun raporu göndermek artık aramanın sesini birkaç saniyeliğine kesmiyor (arama Bluetooth üzerindeyken ana cihaz raporun kendi kısmını yavaş gönderiyor). Ana cihaz artık yalnızca MediaTek'li telefonlarda değil, her telefonda her Bluetooth paketine iki ses parçası koyuyor; yoğun ya da zayıf bir bağlantı böylece daha kolay yetişiyor. Ana cihaz ayrıca arama sırasında Bluetooth sinyal gücünü not ediyor; rapor, iki telefonun birbirini iyi duyup duymadığını gösteriyor."
+  },
+  {
     "version": "0.12.62",
     "code": 98,
     "en": "Call sound over Bluetooth: when the Bluetooth link paused for a moment (most often while the host's hotspot is busy on 2.4 GHz), the host cut pieces out of your voice to catch up, and the other side heard gaps. The host now keeps as much sound in hand as the link's own pauses need, and lets it go again when the link calms down.",

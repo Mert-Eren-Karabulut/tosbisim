@@ -56,6 +56,10 @@ class ScrubTest {
         // Facts that fill a frame: no log beside them
         diagnosticsParts(log, 3_800).let { p -> assertEquals("", p[0]); assertEquals(log, p.joinToString("")) }
         assertEquals(listOf(""), diagnosticsParts("", 500))
+        // The gentle answer (a call's audio on Bluetooth): the facts alone, then pieces of 200 bytes, nothing lost
+        diagnosticsParts(log, 700, piece = 200).let { p ->
+            assertEquals("", p[0]); assertTrue(p.drop(1).all { it.toByteArray().size <= 200 }); assertEquals(log, p.joinToString(""))
+        }
         // Facts beyond a frame lose the last call's long fields, then the call
         val big = org.json.JSONObject().put("model", "m").put("last_call", org.json.JSONObject().put("phy_log", "p".repeat(5_000)).put("seconds", 30))
         val kept = org.json.JSONObject(factsThatFit(big))

@@ -43,6 +43,8 @@ class AudioBridge(private val adapter: BluetoothAdapter, private val ble: BleLin
     companion object {
         private const val TAG = "SimRelayHost"; private const val MAX = 512
         private const val BACKLOG = 10            // 100 ms of caller audio waiting for the link, then the oldest goes
+        /** A call's audio runs over Bluetooth right now: what else goes over the link takes its turn gently (Relay.sendDiagnostics). */
+        @Volatile var carrying = false; private set
     }
 
     private var server: BluetoothServerSocket? = null
@@ -101,6 +103,7 @@ class AudioBridge(private val adapter: BluetoothAdapter, private val ble: BleLin
         }
         Log.i(TAG, "audio bridge up (L2CAP <-> simrelayd)")
         CallAudioCheck.bridgeUp()
+        carrying = true
         val alive = AtomicBoolean(true)
         val ds = daemon
 
@@ -228,6 +231,7 @@ class AudioBridge(private val adapter: BluetoothAdapter, private val ble: BleLin
             }
         } catch (_: Exception) {
         } finally {
+            carrying = false
             alive.set(false)
             qLock.lock(); try { ready.signalAll() } finally { qLock.unlock() }
             runCatching { l2cap.close() }

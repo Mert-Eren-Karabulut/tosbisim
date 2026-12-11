@@ -315,14 +315,16 @@ object LogTrim {
  * in them they passed 1200 bytes, that frame passed the limit and was dropped ("DIAGNOSTICS is 4129 bytes: too big to
  * send, dropped"), and the phone waited its 25 s for a part that never came: "the send button doesn't work at the first
  * tap" (7 Dec 2026), a report without the host's side, twice in three days. So the first part gets what the facts leave,
- * and none of the log when they leave too little. [factsBytes]: the facts' size in UTF-8. Pure (ScrubTest).
+ * and none of the log when they leave too little. [factsBytes]: the facts' size in UTF-8. [piece]: the most a part
+ * holds; under 400 the facts go alone and the log in pieces of that size (the gentle answer during a call's Bluetooth
+ * audio, Relay.sendDiagnostics). Pure (ScrubTest).
  */
-fun diagnosticsParts(log: String, factsBytes: Int, frame: Int = 4096): List<String> {
+fun diagnosticsParts(log: String, factsBytes: Int, frame: Int = 4096, piece: Int = 2_800): List<String> {
     val room = frame - 96                                  // the envelope and the message's own fields
-    val first = (room - factsBytes).coerceAtMost(2_800)
-    if (first < 400) return listOf("") + utf8Chunks(log, 2_800)
+    val first = (room - factsBytes).coerceAtMost(piece)
+    if (first < 400) return listOf("") + utf8Chunks(log, piece)
     val head = utf8Chunks(log, first).firstOrNull().orEmpty()
-    return listOf(head) + utf8Chunks(log.substring(head.length), 2_800)
+    return listOf(head) + utf8Chunks(log.substring(head.length), piece)
 }
 
 /** What of [facts] fits one frame beside nothing else: the last call's longest fields go first, then the call itself. */

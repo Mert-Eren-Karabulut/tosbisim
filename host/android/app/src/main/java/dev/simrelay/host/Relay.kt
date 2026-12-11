@@ -790,22 +790,38 @@ object Relay {
      * 10 s before): a Galaxy A13's answer missed that, and the report went without the host's side (#262). [Diag.recentLog]
      * runs fast here (4 s + 6 s at most).
      */
+    private const val GENTLE_LOG = 8_000
+    private const val GENTLE_PIECE = 200
+    private const val GENTLE_MS = 200L
+
     private fun sendDiagnostics(d: Peer, maxBytes: Int) = Thread {
         val t0 = SystemClock.elapsedRealtime()
-        val log = Diag.recentLog(if (maxBytes in 1..32_000) maxBytes else 16_000, fast = true)
+        // While a call's audio runs over Bluetooth the answer shares its link, and Android's Bluetooth sends what is
+        // on the control channel before any audio: the 16 000 bytes of an answer stopped the phone's audio for four
+        // seconds, twice in one call, on a link that passed about 4 000 bytes a second (a report asked during a call
+        // on a Galaxy A31 host carried in a pocket, 11 Dec 2026: no frame at the phone from 19:19:39.5 to 19:19:43.6,
+        // then the backlog at once). So then: half the log, the facts trimmed, and the log in pieces of GENTLE_PIECE
+        // bytes, one every GENTLE_MS (about 1 000 bytes a second, each piece one notification), which a link with room
+        // to spare does not notice. The phone waits 25 s for the whole answer: 8 000 bytes take 8 s.
+        val gentle = AudioBridge.carrying && d is Peer.Ble
+        val asked = if (maxBytes in 1..32_000) maxBytes else 16_000
+        val log = Diag.recentLog(if (gentle) minOf(asked, GENTLE_LOG) else asked, fast = true)
         val facts = factsThatFit(Diag.facts("event").apply {
             remove("install_id"); remove("kind")
             Compat.bleCaps(app)?.let { put("ble", it) }
             CallAudioCheck.lastForReport()?.let { put("last_call", it) }     // the last call's audio numbers, poor or not
-        })
+        }, if (gentle) 900 else 3_900)
         // Each part one frame: the first holds the facts and what of the log they leave room for
-        val parts = diagnosticsParts(log, facts.toByteArray().size)
+        val parts = if (gentle) diagnosticsParts(log, facts.toByteArray().size, piece = GENTLE_PIECE) else diagnosticsParts(log, facts.toByteArray().size)
+        // Gathering the log took long (a slow logcat): the pieces go twice as fast, the phone's wait is the limit
+        val gap = if (!gentle) 0L else if (SystemClock.elapsedRealtime() - t0 > 8_000) GENTLE_MS / 2 else GENTLE_MS
         parts.forEachIndexed { i, chunk ->
             val m = dev.simrelay.protocol.v1.Diagnostics.newBuilder().setLog(chunk).setPart(i + 1).setParts(parts.size)
             if (i == 0) m.setFactsJson(facts)
-            main.post { send(d, Envelope.newBuilder().setDiagnostics(m)) }
+            main.postDelayed({ send(d, Envelope.newBuilder().setDiagnostics(m)) }, i * gap)
         }
-        Log.i(TAG, "diagnostics sent to the client: ${log.length} chars in ${parts.size} parts, ready after ${SystemClock.elapsedRealtime() - t0} ms")
+        Log.i(TAG, "diagnostics sent to the client: ${log.length} chars in ${parts.size} parts, ready after ${SystemClock.elapsedRealtime() - t0} ms" +
+            if (gentle) " (a call's audio is on Bluetooth: a piece every $gap ms)" else "")
     }.start()
 
     /**

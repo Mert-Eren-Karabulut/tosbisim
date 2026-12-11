@@ -131,14 +131,18 @@ object LinkRadio {
     val smallPackets: Boolean get() = smallForced || small == true
 
     /**
-     * Two whole frames of call audio a write: on a MediaTek host whose link is not one of small packets. In its bad
-     * stretches such a chip passed about one write per connection slot (15 ms: 62 to 66 a second where a call makes
-     * 100; a Galaxy A13, Nov 2026, a Galaxy A31, 9 Dec 2026). With 27-byte packets a pair of whole frames is three or
-     * four radio packets and gained nothing, so those links got lean audio ([LeanAudio]). With the long packets the
-     * host now asks for (BleLink.askLongPackets) a pair is one radio packet, 50 a second, at the call's full bit rate.
-     * A link the record still proves small stays lean. adb debug: AUDIO_LEAN --ez pairs true|false.
+     * Two whole frames of call audio a write, on every link that is not one of small packets. In its bad stretches a
+     * link passes one of the host's packets per connection slot and no more (15 ms: 62 to 66 frames a second where a
+     * call makes 100). First seen on MediaTek hosts (a Galaxy A13, Nov 2026, a Galaxy A31, 9 Dec 2026) and paired
+     * there since 0.12.59; the phones' reports of faded Bluetooth audio show the same ceiling on the others, steady to
+     * the frame: 31/32/31 frames a half second from a Galaxy J7 Pro (Exynos), 32/32/32 from a Redmi Note 9 Pro and
+     * 31 to 37 from a Redmi Note 8 (Qualcomm), 28 Nov to 11 Dec 2026, with every one of the phone's own frames
+     * arriving at the host meanwhile. A pair is one long radio packet, 50 a second at the call's full bit rate, so
+     * one packet a slot carries 133 frames a second (up to 10 ms more on the way to the phone).
+     * With 27-byte packets a pair is three or four radio packets and gains nothing, so those links get lean audio
+     * ([LeanAudio]). adb debug: AUDIO_LEAN --ez pairs true|false.
      */
-    val pairs: Boolean get() = pairsForced ?: (mediatek && !smallPackets)
+    val pairs: Boolean get() = pairsForced ?: !smallPackets
     @Volatile var pairsForced: Boolean? = null
 
     /** Frames a write to the phone: 2 with [pairs], else 1. adb debug: AUDIO_LEAN --ei pack N (0 = as the host decides). */

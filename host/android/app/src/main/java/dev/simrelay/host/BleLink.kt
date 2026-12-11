@@ -232,7 +232,22 @@ class BleLink(
     /** Disconnects ignored because the stack still listed the link: looked at again when our client role goes. */
     private val ignoredDown: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
+    /** A call is up: the link's signal is looked at every 5 s ([LinkSignal]; the answer comes to the client role). */
+    @Volatile private var calling = false
+    private val signalLook = object : Runnable {
+        override fun run() {
+            if (!calling) return
+            for (g in clients.values) runCatching { g.readRemoteRssi() }
+            main.postDelayed(this, 5_000)
+        }
+    }
+
     fun setCallPriority(asked: Boolean) {
+        if (calling != asked) {
+            calling = asked
+            main.removeCallbacks(signalLook)
+            if (asked) main.postDelayed(signalLook, 1_000)
+        }
         val high = asked && !slowForced
         if (wantHigh == high) return
         if (!high) callIntervalMs = lastIntervalMs       // the call's own rate: the idle one is asked back right below
@@ -316,6 +331,9 @@ class BleLink(
             }
             override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
                 Log.i(TAG, "client role: MTU $mtu (status $status): this phone's Bluetooth has asked its chip for long radio packets")
+            }
+            override fun onReadRemoteRssi(g: BluetoothGatt, rssi: Int, status: Int) {
+                if (status == BluetoothGatt.GATT_SUCCESS) LinkSignal.seen(rssi)?.let { Log.i(TAG, it) }
             }
             // Hidden in the SDK stubs but invoked by the framework (same signature = override at runtime).
             @Suppress("unused")

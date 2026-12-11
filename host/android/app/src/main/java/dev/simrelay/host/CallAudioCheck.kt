@@ -39,6 +39,9 @@ object CallAudioCheck {
     @Volatile private var internet = false
     @Volatile private var held = false
     @Volatile private var hotspotAtStart = "off"
+    /** What the chip did with the call's last Bluetooth seconds, read as its audio left for the internet ([internetUsed]). */
+    @Volatile private var fadeHci = ""
+    private val fadeAsked = java.util.concurrent.atomic.AtomicBoolean()
 
     /** The last relayed call's numbers ("what": "ok" or [judge]'s verdict) and when it ended (elapsedRealtime). */
     @Volatile var last: JSONObject? = null; private set
@@ -62,6 +65,8 @@ object CallAudioCheck {
         listOf(sessions, framesIn, framesOut, writes, dropped, slowest, stalls, bytesOut, blockedMs).forEach { it.set(0) }
         leanFromIn.set(-1); leanFromDropped.set(0)
         internet = false; held = false; hotspotAtStart = hotspot
+        fadeHci = ""; fadeAsked.set(false)
+        LinkSignal.begin()
     }
 
     /** The call's Bluetooth audio went lean now ([LeanAudio]); the first time counts. */
@@ -77,7 +82,22 @@ object CallAudioCheck {
         slowest.accumulateAndGet(ms, ::maxOf)
         if (ms >= STALL_MS) stalls.incrementAndGet()
     }
-    fun internetUsed() { internet = true }
+    /**
+     * The call's audio runs over the internet from here. When it ran over Bluetooth until now, the phone has just
+     * given that path up (frames late or missing at its end), and the chip's record still holds those seconds: by the
+     * call's end it has rolled past them (it keeps half a minute), so no call that faded ever showed what its last
+     * Bluetooth seconds were (73 fades in two weeks, 11 Dec 2026). Read once per call, off this thread: the look is
+     * a root command, and the Bluetooth dump behind it no longer has the call's audio to hold up.
+     */
+    fun internetUsed() {
+        internet = true
+        if (sessions.get() == 0L || !VoiceGate.fullVoice || !fadeAsked.compareAndSet(false, true)) return
+        Thread({
+            val hci = runCatching { LinkRadio.look().hci }.getOrDefault("")
+            fadeHci = hci
+            android.util.Log.i("SimRelayHost", "call audio left Bluetooth for the internet; the chip's last seconds: ${hci.ifEmpty { "-" }}")
+        }, "fade-look").start()
+    }
     /** A call was put on hold: the client sends nothing then, so its side isn't judged. */
     fun held() { held = true }
 
@@ -156,11 +176,18 @@ object CallAudioCheck {
             .put("bytes_per_frame", if (b.framesOut > 0) b.bytesOut / b.framesOut else -1).put("blocked_ms", b.blockedMs)
             // Whether the link sends in small radio packets, and what going lean for it did ([LeanAudio])
             .put("link_small", LinkRadio.smallText()).put("lean", b.lean()).put("pairs", LinkRadio.pairs)
+            // How strongly this phone heard the other one through the call ([LinkSignal])
+            .put("signal", LinkSignal.summary().ifEmpty { "-" })
+        // A call whose audio left Bluetooth for the internet: what the chip did with the seconds before that
+        val fade = fadeHci
+        if (fade.isNotEmpty()) detail.put("hci_fade", fade)
         last = detail; lastAt = android.os.SystemClock.elapsedRealtime()
         // As words, not JSON: the report's scrubber blanks quoted strings, and this line then read {"<…>":"<…>", …}
         // (the daemon's totals are a few lines before this one: "daemon <- AUDIO? -> OK …")
         val line = "call audio ${if (what == null) "ok" else "poor ($what)"}: " + detail.keys().asSequence().filter { it != "what" && it != "daemon" }
             .joinToString(" ") { k -> detail.opt(k).toString().let { v -> if (' ' in v) "$k=[$v]" else "$k=$v" } }
+        // Sent whatever the verdict: the phone's own report of the fade says what arrived, this what left
+        if (fade.isNotEmpty() && !fade.startsWith("no record")) Diag.event("call_radio", JSONObject(detail.toString()).put("what", "fade"), withLog = false)
         if (what == null) {
             android.util.Log.i("SimRelayHost", line)
             // A call that went lean and came out fine says so too: whether lean works is what its host's next report
