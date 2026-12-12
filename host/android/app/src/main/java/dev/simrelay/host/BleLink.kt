@@ -101,6 +101,7 @@ class BleLink(
     private val notifyFails = ConcurrentHashMap<String, Int>()
     private val up = ConcurrentHashMap<String, BluetoothDevice>()     // links Android told us came up and not yet that they ended
     @Volatile var audioPsm = 0
+    private val ATT_UNLIKELY = 0x0e               // the attribute protocol's "unlikely error": the request is fine, we cannot serve it now
 
     /**
      * A host without Bluetooth is unreachable near its iPhone, so it doesn't stay off: switched off by someone,
@@ -519,7 +520,17 @@ class BleLink(
 
         override fun onCharacteristicReadRequest(device: BluetoothDevice, requestId: Int, offset: Int,
                                                  c: BluetoothGattCharacteristic) {
-            val v = if (c.uuid == AUDIO_PSM) byteArrayOf((audioPsm and 0xff).toByte(), (audioPsm shr 8).toByte()) else ByteArray(0)
+            val psm = audioPsm
+            if (c.uuid == AUDIO_PSM && psm == 0) {
+                // No audio channel to offer (the listener is not up, or this phone's system refuses it): say so with an
+                // error. A channel number of 0 made the iPhone app up to 0.9.19 open channel 0, which iOS answers by
+                // ending the app (12 Dec 2026: a call test on a host whose listener was refused); every version of
+                // both apps takes a failed read as "no Bluetooth audio for now"
+                Log.w(TAG, "the phone asked for the audio channel and there is none: answered with an error")
+                gatt?.sendResponse(device, requestId, ATT_UNLIKELY, offset, null)
+                return
+            }
+            val v = if (c.uuid == AUDIO_PSM) byteArrayOf((psm and 0xff).toByte(), (psm shr 8).toByte()) else ByteArray(0)
             gatt?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, v)
         }
 

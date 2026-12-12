@@ -41,8 +41,13 @@
     <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
     <uses-permission android:name="android.permission.CALL_PHONE" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
-    <!-- Android 11: the pre-12 Bluetooth permissions (advertising + GATT server) -->
-    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <!-- The pre-12 Bluetooth permissions. Android 11 needs both (advertising + GATT server). BLUETOOTH is asked for on
+         every version: some Android 12 systems still open Bluetooth sockets through the Bluetooth app's native socket
+         manager as Android 9 had it (jni/permission_helpers.cc), which checks this permission by name ("UID … / PID …
+         lacks permission android.permission.BLUETOOTH" from listenUsingL2capChannel on a Poco X3 Pro, 12 Dec 2026:
+         no audio channel, so no call audio over Bluetooth).
+         It is a normal permission: held from the install, no question to the owner -->
+    <uses-permission android:name="android.permission.BLUETOOTH" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.RECEIVE_SMS" />

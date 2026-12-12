@@ -1,5 +1,11 @@
 [
   {
+    "version": "0.12.64",
+    "code": 100,
+    "en": "Calls over Bluetooth on hosts whose Android refuses the call's sound channel (seen on a Poco X3 Pro with Android 12): the host asked Android for that channel without an older Bluetooth permission which this system still checks, got no channel, and no call sound could pass over Bluetooth. The host now holds that permission too; nothing has to be allowed by hand. A host that has no sound channel to offer now says so to the phone: until now it answered with channel number 0, and the iPhone app closed itself in the middle of the call test when it tried to open it.",
+    "tr": "Android'i aramanın ses kanalını reddeden ana cihazlarda Bluetooth üzerinden aramalar (Android 12'li bir Poco X3 Pro'da görüldü): ana cihaz bu kanalı Android'den, bu sistemin hâlâ denetlediği eski bir Bluetooth izni olmadan istiyordu; kanal açılmıyor, Bluetooth üzerinden arama sesi geçemiyordu. Ana cihaz artık bu izni de taşıyor; elle izin vermeniz gerekmiyor. Sunacak ses kanalı olmayan ana cihaz bunu artık telefona söylüyor: şimdiye kadar kanal numarası olarak 0 yanıtını veriyordu ve iPhone uygulaması bunu açmaya çalışırken Arama testinin ortasında kapanıyordu."
+  },
+  {
     "version": "0.12.63",
     "code": 99,
     "en": "Calls over Bluetooth: sending a problem report during a call no longer stops the call's sound for a few seconds (the host now sends its part of the report slowly while a call is on Bluetooth). The host puts two pieces of sound in each Bluetooth packet on every phone, not only on MediaTek ones, so a busy or weak link keeps up more easily. The host also notes the Bluetooth signal strength during calls, so a report shows whether the two phones heard each other well.",

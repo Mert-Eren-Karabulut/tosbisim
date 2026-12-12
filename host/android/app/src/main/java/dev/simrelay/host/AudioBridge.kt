@@ -67,7 +67,8 @@ class AudioBridge(private val adapter: BluetoothAdapter, private val ble: BleLin
             } catch (e: Exception) {
                 // A controller without LE credit-based channels never succeeds: back off to a minute, report once
                 fails++
-                if (fails == 3) Diag.event("audio_channel_failed", org.json.JSONObject().put("what", e.javaClass.simpleName), withLog = false)
+                if (fails == 3) Diag.event("audio_channel_failed", org.json.JSONObject().put("what", e.javaClass.simpleName)
+                    .put("why", (e.message ?: "").take(160)), withLog = false)
                 if (fails <= 3 || fails % 30 == 0) Log.e(TAG, "L2CAP listen failed ($fails): $e")
                 Thread.sleep(minOf(60_000L, 2_000L shl minOf(fails - 1, 5))); continue
             }
@@ -85,6 +86,7 @@ class AudioBridge(private val adapter: BluetoothAdapter, private val ble: BleLin
             } catch (e: Exception) {
                 Log.i(TAG, "audio accept ended: $e")
             } finally {
+                ble.audioPsm = 0                        // a closed listener's number is nobody's: the next one gets its own
                 runCatching { srv.close() }
             }
         }
