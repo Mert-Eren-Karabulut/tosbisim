@@ -292,7 +292,25 @@ class BleLink(
     private fun askLongPackets(g: BluetoothGatt) {
         val ok = runCatching { g.requestMtu(517) }.getOrDefault(false)
         if (!ok) Log.w(TAG, "client role: the MTU request for long radio packets was refused")
+        // A request that gets no answer has told the chip nothing. One host in the reports of 28 Nov to 15 Dec 2026
+        // never got one: a Galaxy A31 (MediaTek, Android 12), three client roles up and no "client role: MTU" after
+        // any, where every other host had its answer within the second; and that is the host whose phone gets about
+        // 60 of a call's 100 frames a second at any signal as soon as the caller speaks (-26 to -68 dBm; 2 800 bytes
+        // a second of speech against what 27-byte packets carry). Then the chip is asked the other way Android has:
+        // the socket service's own request for the chip's longest packets, as root ([RootBt.longPackets])
+        mtuAnswered.remove(g)
+        main.postDelayed({
+            if (clients.values.none { it === g } || mtuAnswered.remove(g) != null) return@postDelayed
+            val mac = g.device.address
+            Thread({
+                val r = RootBt.longPackets(ctx, mac)
+                Log.i(TAG, "client role: ${if (ok) "no answer to" else "no"} MTU request after 3 s: the chip asked for long radio packets through the socket service -> $r")
+                Diag.event("long_packets_asked", org.json.JSONObject().put("what", r.substringBefore(':').take(60))
+                    .put("why", if (ok) "no MTU answer" else "MTU request refused"), withLog = false, onceFor = Diag.version())
+            }, "long-packets").apply { isDaemon = true }.start()
+        }, 3_000)
     }
+    private val mtuAnswered = ConcurrentHashMap<BluetoothGatt, Boolean>()
 
     private fun applyPriority(d: BluetoothDevice) {
         val prio = if (wantHigh) BluetoothGatt.CONNECTION_PRIORITY_HIGH else BluetoothGatt.CONNECTION_PRIORITY_BALANCED
@@ -320,7 +338,7 @@ class BleLink(
                     Log.i(TAG, "client role up; connection priority ${if (wantHigh) "HIGH" else "BALANCED"} -> ${g.requestConnectionPriority(p)}")
                     askLongPackets(g)
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                    clients.remove(d.address, g); g.close()
+                    clients.remove(d.address, g); mtuAnswered.remove(g); g.close()
                     // Our own client role was what kept the link listed: the iPhone's disconnect was real. Ignored, it left
                     // the host serving a dead link, advertising off and the iPhone in the room unserved (5 times, 20-24
                     // Oct 2026, after calls)
@@ -331,6 +349,7 @@ class BleLink(
                 }
             }
             override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
+                mtuAnswered[g] = true
                 Log.i(TAG, "client role: MTU $mtu (status $status): this phone's Bluetooth has asked its chip for long radio packets")
             }
             override fun onReadRemoteRssi(g: BluetoothGatt, rssi: Int, status: Int) {

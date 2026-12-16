@@ -1,5 +1,11 @@
 [
   {
+    "version": "0.12.65",
+    "code": 101,
+    "en": "Choppy calls over Bluetooth on a host whose Bluetooth chip keeps sending in very small radio packets (seen on a Galaxy A31: the sound from the caller broke up as soon as they spoke, even with the two phones side by side). The host's request for long packets got no answer from Android on that phone, so the chip was never told. When that request stays unanswered, the host now asks the chip a second way.",
+    "tr": "Bluetooth çipi çok küçük radyo paketleriyle göndermeyi sürdüren ana cihazlarda Bluetooth üzerinden kesik kesik aramalar (bir Galaxy A31'de görüldü: iki telefon yan yanayken bile arayan konuşmaya başlar başlamaz sesi kesiliyordu). Ana cihazın uzun paket isteği o telefonda Android'den yanıt almıyor, çipe de hiç iletilmiyordu. Bu istek yanıtsız kaldığında ana cihaz artık çipe ikinci bir yoldan soruyor."
+  },
+  {
     "version": "0.12.64",
     "code": 100,
     "en": "Calls over Bluetooth on hosts whose Android refuses the call's sound channel (seen on a Poco X3 Pro with Android 12): the host asked Android for that channel without an older Bluetooth permission which this system still checks, got no channel, and no call sound could pass over Bluetooth. The host now holds that permission too; nothing has to be allowed by hand. A host that has no sound channel to offer now says so to the phone: until now it answered with channel number 0, and the iPhone app closed itself in the middle of the call test when it tried to open it.",

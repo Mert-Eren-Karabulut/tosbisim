@@ -15,12 +15,13 @@ object RootBt {
     @JvmStatic
     fun main(args: Array<String>) {
         try {
-            require(args.isNotEmpty() && args[0] in setOf("confirm", "unbond", "check")) { "usage" }
+            require(args.isNotEmpty() && args[0] in setOf("confirm", "unbond", "check", "longpackets")) { "usage" }
             val adapter = adapter() ?: return println("error no Bluetooth adapter: $why")
             if (args[0] == "check") return println("ok ${adapter.state}")
             require(args.size == 2) { "usage" }
             @Suppress("MissingPermission")
             val dev = adapter.getRemoteDevice(args[1])
+            if (args[0] == "longpackets") return println(longPackets(adapter, dev))
             val ok = if (args[0] == "confirm") dev.setPairingConfirmation(true)
                 else dev.javaClass.getMethod("removeBond").invoke(dev) as Boolean
             println(if (ok) "ok" else "error refused")
@@ -50,6 +51,36 @@ object RootBt {
         }.onFailure { why += "system context: ${it.cause ?: it}" }.getOrNull()
     }
     private var why = ""
+
+    /**
+     * Android's own request to the chip for the longest radio packets it can send on the link with [dev]
+     * (IBluetoothSocketManager.requestMaximumTxDataLength: LE Set Data Length at the chip's maximum). Behind
+     * BluetoothSocket's method of the same name, which an app may not call; the service takes the phone's address
+     * alone, so this bare process can ask for a link the app holds. "ok" says the request was handed over, not that
+     * the chip agreed: the service answers nothing.
+     */
+    private fun longPackets(adapter: BluetoothAdapter, dev: android.bluetooth.BluetoothDevice): String {
+        val get = generateSequence<Class<*>>(adapter.javaClass) { it.superclass }.flatMap { it.declaredMethods.asSequence() }
+            .firstOrNull { it.name == "getBluetoothService" && it.parameterTypes.size <= 1 } ?: return "error no getBluetoothService"
+        get.isAccessible = true
+        val service = (if (get.parameterTypes.isEmpty()) get.invoke(adapter) else get.invoke(adapter, null))
+            ?: return "error no Bluetooth service"
+        val sockets = service.javaClass.methods.firstOrNull { it.name == "getSocketManager" && it.parameterTypes.isEmpty() }
+            ?.invoke(service) ?: return "error no socket manager"
+        val ask = sockets.javaClass.methods.firstOrNull { it.name == "requestMaximumTxDataLength" } ?: return "error no requestMaximumTxDataLength"
+        if (ask.parameterTypes.size != 1) return "error signature " + ask.parameterTypes.joinToString(",") { it.simpleName }
+        ask.invoke(sockets, dev)
+        return "ok"
+    }
+
+    /**
+     * From the app (background thread): ask the chip for long radio packets on the link with [mac]; what came back
+     * ("ok", "error ...", or su's own failure).
+     */
+    fun longPackets(ctx: android.content.Context, mac: String): String {
+        if (!Regex("^[0-9A-F:]{17}$").matches(mac)) return "error address"
+        return Root.appProcess(ctx, "dev.simrelay.host.RootBt", "longpackets", mac, timeoutMs = 15_000).last.ifEmpty { "error no answer" }
+    }
 
     /** From the app (background thread): true if Android took the confirmation. */
     fun confirm(ctx: android.content.Context, mac: String): Boolean {
