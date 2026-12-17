@@ -1,5 +1,11 @@
 [
   {
+    "version": "0.12.67",
+    "code": 103,
+    "en": "Choppy calls over Bluetooth on Samsung hosts with a MediaTek MT6768 chip (Galaxy A31, Galaxy A13): on these phones the Bluetooth chip sends in very small radio packets, and nothing the host asks changes that. On these hosts, calls over Bluetooth now use a lower bit rate from the first second, one that such a link can carry. Other hosts are not affected.",
+    "tr": "MediaTek MT6768 çipli Samsung ana cihazlarda (Galaxy A31, Galaxy A13) Bluetooth üzerinden kesik kesik aramalar: bu telefonlarda Bluetooth çipi çok küçük radyo paketleriyle gönderiyor ve ana cihazın hiçbir isteği bunu değiştirmiyor. Bu ana cihazlarda Bluetooth aramaları artık ilk saniyeden itibaren, böyle bir bağlantının taşıyabildiği daha düşük bir bit hızıyla yapılıyor. Diğer ana cihazlar etkilenmiyor."
+  },
+  {
     "version": "0.12.66",
     "code": 102,
     "en": "A correction to the last version: the host asked its Bluetooth chip for long radio packets a second time on phones that had already answered the first request, at every reconnect. That second request now only goes out where the first one really got no answer. Calls were not affected.",

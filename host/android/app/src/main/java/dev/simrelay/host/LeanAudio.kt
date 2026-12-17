@@ -11,7 +11,8 @@ package dev.simrelay.host
  * capped at [FRAME] bytes by the daemon (FRAME_MAX, about 15 kbit/s for 24, still wideband), two of them a write
  * ([WRITE] bytes), 50 writes a second.
  *
- * This is for that kind of link only: the chip's record must have shown the small packets ([LinkRadio.smallPackets]),
+ * This is for that kind of link only: the chip's record must have shown the small packets, or the phone is one
+ * known to declare no more where no record can be read ([LinkRadio.smallPackets], [LinkRadio.declaresSmall]),
  * and on every other host nothing here runs. On such a host a Bluetooth audio channel is lean from its first frame.
  *
  * It used to wait for the link to fall behind (frames dropped from the bridge's backlog). That sign comes far too

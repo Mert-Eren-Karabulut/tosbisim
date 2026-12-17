@@ -22,6 +22,20 @@ class LinkRadioTest {
         assertFalse(LinkRadio.isMediatek(emptyList()))
     }
 
+    @Test fun samsungPhonesOnMt6768DeclareSmallPackets() {
+        // A Galaxy A13 and a Galaxy A31, by the names they report
+        assertTrue(LinkRadio.declaresSmall("samsung", listOf("Mediatek MT6769V/CT", "mt6768", "mt6768")))
+        assertTrue(LinkRadio.declaresSmall("Samsung", listOf("Mediatek MT6768V/CA", "mt6768", "mt6768")))
+        assertTrue(LinkRadio.declaresSmall("samsung", listOf("", "", "MT6768")))
+        // What is known is Samsung's driver for that platform, not the chip: another maker's phone on it is not covered
+        assertFalse(LinkRadio.declaresSmall("Xiaomi", listOf("Mediatek MT6769Z", "mt6768", "mt6768")))
+        // Samsung's phones on other chips
+        assertFalse(LinkRadio.declaresSmall("samsung", listOf("Mediatek MT6765V/CB", "mt6765", "mt6765")))
+        assertFalse(LinkRadio.declaresSmall("samsung", listOf("QTI SM8250", "kona", "qcom")))
+        assertFalse(LinkRadio.declaresSmall("samsung", listOf("Samsung Exynos7870", "universal7870", "samsungexynos7870")))
+        assertFalse(LinkRadio.declaresSmall("samsung", emptyList()))
+    }
+
     @Test fun modeNames() {
         assertEquals("1M", LinkRadio.phyName(1)); assertEquals("2M", LinkRadio.phyName(2))
         assertEquals("coded", LinkRadio.phyName(3)); assertEquals("?", LinkRadio.phyName(0))

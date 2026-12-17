@@ -125,10 +125,30 @@ object LinkRadio {
      * This host's Bluetooth link sends in the smallest radio packets, 27 bytes: seen in the chip's record ([look]), by
      * this run or an earlier one (a call can start before the first look at a new link). A Galaxy A13's chip allows
      * no more (12 Nov 2026), and such a link is the only one whose call audio may go lean ([LeanAudio]). False until
-     * a record says so: on every other host a struggling link means the phone is leaving Bluetooth range, and that
+     * a record says so, or, where no record has said anything, the phone is one known to declare 27 bytes
+     * ([declaresSmall]): on every other host a struggling link means the phone is leaving Bluetooth range, and that
      * call belongs on the internet, not on a lower bit rate.
      */
-    val smallPackets: Boolean get() = smallForced || small == true
+    val smallPackets: Boolean get() = smallForced || small == true || (small == null && declaresSmall)
+
+    /**
+     * A phone whose Bluetooth driver tells Android that its chip's longest radio packet is 27 bytes, known by its maker
+     * and chip platform: Samsung's phones on MediaTek's mt6768 (Helio P65, G80). Android never asks a chip for more
+     * than it declares, so nothing the host asks lifts such a link ([BleLink.askLongPackets] and the socket service's
+     * request in 0.12.65 both end at that cap). Known from a Galaxy A13 (mt6768, Android 14): its chip's record showed
+     * the host's Bluetooth asking for 27 bytes (12 Nov 2026), and its owner's change to that driver's answer alone
+     * (the chip's "longest packet" answer rewritten to 251 bytes) made the same chip send long packets (16 Dec 2026).
+     * A Galaxy A31 (mt6768, Android 12) keeps no record a look can read, and its phone gets 22 to 36 of 50 frames a
+     * half-second seconds into a call at -26 to -72 dBm, with and without the hotspot, on 0.12.59 to 0.12.65: the
+     * A13's picture before it went lean. The rule holds only while no record has said what the link agreed: a record
+     * that shows longer packets (a phone with a corrected driver) ends it. Pure (LinkRadioTest).
+     */
+    fun declaresSmall(maker: String, names: List<String>): Boolean =
+        maker.equals("samsung", ignoreCase = true) && names.any { n -> SAMSUNG_SMALL.any { n.contains(it, ignoreCase = true) } }
+    private val SAMSUNG_SMALL = listOf("mt6768", "mt6769")
+    private val declaresSmall: Boolean by lazy {
+        declaresSmall(android.os.Build.MANUFACTURER, listOf(Compat.soc(), Compat.prop("ro.board.platform"), android.os.Build.HARDWARE))
+    }
 
     /**
      * Two whole frames of call audio a write, on every link that is not one of small packets. In its bad stretches a
@@ -150,7 +170,9 @@ object LinkRadio {
     @Volatile var packForced: Int? = null
 
     /** For a call's numbers: "yes", "no", "?" (no record ever said), "forced". */
-    fun smallText(): String = when { smallForced -> "forced"; small == null -> "?"; small == true -> "yes"; else -> "no" }
+    fun smallText(): String = when {
+        smallForced -> "forced"; small == null -> if (declaresSmall) "by its maker and chip" else "?"; small == true -> "yes"; else -> "no"
+    }
 
     /** A look saw what the link agreed. Pure but for the stored copy. */
     internal fun learned(link: HciRing.Link?) {
@@ -175,6 +197,7 @@ object LinkRadio {
     @Volatile private var chip = ""                 // [HciRing.chip], kept: its answers leave the record with time
     @Volatile private var longestIn = 0             // [HciRing.longestIn], the most seen since the app started
     @Volatile private var linkLooked = false
+    @Volatile private var dumpTried = false
 
     private val MTK = Regex("""\bmt\d{4}""", RegexOption.IGNORE_CASE)
     /** A MediaTek chip, by the names a phone gives it. Pure (LinkRadioTest). */
@@ -264,14 +287,31 @@ object LinkRadio {
         if (!mediatek || linkLooked || !VoiceGate.fullVoice || CallRegistry.anyCall()) return
         linkLooked = true
         Thread {
-            val l = look()
+            var l = look()
+            // No record file on this phone (a Galaxy A31 on Android 12: "no record file"): Android 12 and older keep
+            // the record in the dump's own text ([record]). Read there once per start of the app, so what such a
+            // host's link agreed is measured where it can be, and [declaresSmall] stands only where it cannot
+            if (l.hci.startsWith("no record file") && !dumpTried) {
+                dumpTried = true
+                val rec = record()
+                val fromDump = runCatching {
+                    if (rec.recs.isEmpty()) return@runCatching null
+                    links = HciRing.links(rec.recs, links)
+                    HciRing.chip(rec.recs).let { if (it.isNotEmpty()) chip = it }
+                    val agreed = links.values.singleOrNull()
+                    learned(agreed)
+                    (agreed?.text().orEmpty() + (if (links.size > 1) ", ${links.size} links up" else "") +
+                        (if (chip.isEmpty()) "" else ", chip $chip")).removePrefix(", ")
+                }.getOrNull()
+                l = Look(l.scans, null, "${l.hci.take(60)}; the dump's text: ${rec.how.take(160)}", fromDump.orEmpty())
+            }
             Log.i(TAG, "BLE link: ${l.link.ifEmpty { l.hci }}")
             // A look that got no answer says nothing: the next Hello looks again
             if (l.hci.startsWith("no answer") || l.hci.startsWith("failed")) { linkLooked = false; return@Thread }
             // Once per version, by itself: what the link agreed and what this phone's record keeps need no call to be
             // known, and the host whose sending needs explaining has been asked for enough calls (11 Nov 2026)
             Diag.event("link_radio", org.json.JSONObject().put("what", "agreed").put("hci_link", l.link).put("hci", l.hci)
-                .put("bt_scans", l.scans).put("phy", inUse), withLog = false, onceFor = Diag.version())
+                .put("bt_scans", l.scans).put("phy", inUse).put("small", smallText()), withLog = false, onceFor = Diag.version())
         }.apply { isDaemon = true }.start()
     }
 }
