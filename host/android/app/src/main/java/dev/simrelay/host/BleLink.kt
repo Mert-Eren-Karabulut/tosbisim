@@ -298,9 +298,13 @@ class BleLink(
         // 60 of a call's 100 frames a second at any signal as soon as the caller speaks (-26 to -68 dBm; 2 800 bytes
         // a second of speech against what 27-byte packets carry). Then the chip is asked the other way Android has:
         // the socket service's own request for the chip's longest packets, as root ([RootBt.longPackets])
-        mtuAnswered.remove(g)
+        // One look per client role, and an answer once had stays had: a role that comes up twice within milliseconds
+        // (most links: "client role up" at 16:52:33.977 and .989 on a Redmi Note 9 Pro, 16 Dec 2026) had two looks,
+        // the first took the answer away and the second found none: 0.12.65 then asked the socket service on hosts
+        // whose request had been answered within 10 ms, and said "no MTU answer" of them (four hosts that day)
+        if (mtuAnswered.putIfAbsent(g, false) != null) return
         main.postDelayed({
-            if (clients.values.none { it === g } || mtuAnswered.remove(g) != null) return@postDelayed
+            if (clients.values.none { it === g } || mtuAnswered[g] != false) return@postDelayed
             val mac = g.device.address
             Thread({
                 val r = RootBt.longPackets(ctx, mac)
@@ -363,12 +367,12 @@ class BleLink(
             }
         }, BluetoothDevice.TRANSPORT_LE) }.getOrNull()
         if (g != null) clients[d.address] = g else { Log.w(TAG, "connection priority: no GATT client right now"); if (wantHigh) fastAsk = "no client role" }
-        dead?.let { runCatching { it.close() } }
+        dead?.let { mtuAnswered.remove(it); runCatching { it.close() } }
     }
 
     /** Bluetooth goes off: every client role dies with the stack and is told nothing, so none may be kept for the next link. */
     private fun dropClients() {
-        val gone = clients.values.toList(); clients.clear()
+        val gone = clients.values.toList(); clients.clear(); mtuAnswered.clear()
         gone.forEach { runCatching { it.close() } }
         if (gone.isNotEmpty()) Log.i(TAG, "Bluetooth turning off: ${gone.size} client role(s) dropped")
     }

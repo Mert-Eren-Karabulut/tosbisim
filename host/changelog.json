@@ -1,5 +1,11 @@
 [
   {
+    "version": "0.12.66",
+    "code": 102,
+    "en": "A correction to the last version: the host asked its Bluetooth chip for long radio packets a second time on phones that had already answered the first request, at every reconnect. That second request now only goes out where the first one really got no answer. Calls were not affected.",
+    "tr": "Bir önceki sürüme düzeltme: ana cihaz, ilk isteğe zaten yanıt vermiş telefonlarda da her yeniden bağlanmada Bluetooth çipinden uzun radyo paketlerini ikinci kez istiyordu. Bu ikinci istek artık yalnızca ilk istek gerçekten yanıtsız kaldığında gönderiliyor. Aramalar etkilenmiyordu."
+  },
+  {
     "version": "0.12.65",
     "code": 101,
     "en": "Choppy calls over Bluetooth on a host whose Bluetooth chip keeps sending in very small radio packets (seen on a Galaxy A31: the sound from the caller broke up as soon as they spoke, even with the two phones side by side). The host's request for long packets got no answer from Android on that phone, so the chip was never told. When that request stays unanswered, the host now asks the chip a second way.",
