@@ -345,7 +345,20 @@ object AutoProfile {
         val feOf = { route: String -> Regex("""Audio Mixer (MultiMedia\d+)""").find(route)?.groupValues?.get(1) }
         val fe = feOf(inj1)
         val all = pcms()
-        val pcm = (if (vendor != null) pcmIds.singleOrNull() else null) ?: fe?.let { all[it] }
+        val listed = if (vendor != null) pcmIds.singleOrNull() else null
+        val byName = fe?.let { all[it] }
+        // The two files can disagree: a Mi A2 Lite (msm8953) on a custom Android 11 lists PCM 27 for in-call music,
+        // which is MultiMedia10 on its card, while its path switches on "Incall_Music Audio Mixer MultiMedia2"
+        // (PCM 1). The host wrote the phone's voice into PCM 27 with the route of another front end open: every frame
+        // was taken (played=4468) and the caller heard nothing, in three call tests (24 Dec 2026); with the listed id
+        // changed to 1 by hand the next test passed. The control is what carries the sound, so its front end's PCM
+        // is the one to write to. Only when the listed PCM is known by name as another MultiMedia front end: an id
+        // the card's list does not explain is left as the vendor wrote it. No other host in the reports has the two
+        // apart (62 Qualcomm hosts with an inventory, 27 Dec 2026).
+        val listedName = listed?.let { id -> all.entries.firstOrNull { it.value == id }?.key }
+        val apart = listed != null && byName != null && byName != listed && listedName != null &&
+            listedName.startsWith("MultiMedia") && listedName != fe
+        val pcm = (if (apart) byName else listed ?: byName)
             ?: return null to "incall music PCM ids $pcmIds, front end $fe not found by name"
         // The second session's route has to play the same front end as the first: there is one inject PCM. A Nokia
         // 3.2's files name MultiMedia2 for the first and MultiMedia9 (another PCM) for the second: with its SIM in the
@@ -386,6 +399,7 @@ object AutoProfile {
         voicePcms(all)?.let { json.put("voice_pcm_by_session", it) }
         return Profile(json.getString("id"), json, "auto") to
             "inject PCM $pcm, routes '$inj1' / '$inj2'" + (if (vendor == null) " (from the sound card: the vendor paths name none)" else "") +
+                (if (apart) " (the vendor's files list PCM $listed for it, which is $listedName: the route's own front end taken)" else "") +
                 (if (quiet.isEmpty()) "" else ", ${quiet.size} host volume controls held at 0 in a call") +
                 if (ampMute.isEmpty()) "" else ", amplifier kept muted in a call (${ampMute.joinToString()})"
     }

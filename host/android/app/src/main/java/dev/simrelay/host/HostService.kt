@@ -193,6 +193,10 @@ class HostService : Service() {
             "PAIR_LOOK" -> PairWatch.debug()
             // adb debug (root only): push a made-up call or text to the iPhone whatever the link. --es kind call|sms
             "PUSH_TEST" -> Push.test(intent.getStringExtra("kind") ?: "sms")
+            // adb debug (root only): what the phone would be told of the calls now, and an action as the phone would
+            // ask it (no client needed): --es what list|answer|hold|unhold|hangup|merge [--es call <start of its id>].
+            // The log gets "calls now: ..." before and 600 ms after.
+            "CALL_ACTION" -> CallRegistry.debug(intent.getStringExtra("what") ?: "list", intent.getStringExtra("call").orEmpty())
             // Debug (root only: this service is not exported): relay a synthetic SMS through the normal path.
             "INJECT_SMS" -> injectSms(intent.getStringExtra("from") ?: "+905550000000",
                                       intent.getStringExtra("body") ?: "Test")

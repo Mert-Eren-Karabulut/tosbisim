@@ -245,6 +245,14 @@ message CallEvent {
   // phone plays no ringback before that; then the network's own (early media) or, when it sends none, a local one.
   bool alerting = 11;
   bool alerting_known = 12;      // the host reports `alerting` for this call; false: ring back from the start of dialing
+  // Conference calls (27 Dec 2026). A call that is one of several joined into one conversation says `conference`:
+  // it keeps its own call_id, number and place in the client's list for as long as the conference lasts, whatever the
+  // network made of it (a network that replaces the joined calls by one conference call is the host's business).
+  // HOLD, UNHOLD and DTMF on any member act on the whole conference; HANG_UP on a member takes that party out where
+  // the network can, else ends the conference. `can_merge`: CallAction MERGE on this call would join it with the
+  // phone's other call (or its conference) right now. A host from before these fields never sets either.
+  bool conference = 13;
+  bool can_merge = 14;
   enum State { STATE_UNSPECIFIED = 0; RINGING = 1; DIALING = 2; ACTIVE = 3; HOLDING = 4; ENDED = 5; }
   enum DisconnectCause { CAUSE_UNSPECIFIED = 0; LOCAL = 1; REMOTE = 2; REJECTED = 3; MISSED = 4; BUSY = 5; ERROR = 6; }
 }
@@ -252,7 +260,9 @@ message CallEvent {
 message CallAction {
   string call_id = 1;
   Action action = 2;
-  enum Action { ACTION_UNSPECIFIED = 0; ANSWER = 1; REJECT = 2; HANG_UP = 3; HOLD = 4; UNHOLD = 5; DTMF = 6; }
+  // MERGE: join this call with the phone's other call (or the conference it has) into one conversation; only where
+  // the call's last CallEvent said can_merge. The answer is the calls' next CallEvents (conference = true), or an Error.
+  enum Action { ACTION_UNSPECIFIED = 0; ANSWER = 1; REJECT = 2; HANG_UP = 3; HOLD = 4; UNHOLD = 5; DTMF = 6; MERGE = 7; }
   string dtmf = 3;               // for DTMF: one of 0-9 * # A-D
   // HANG_UP with no call_id: the call this client asked for with Dial.client_call_uuid and has not heard of yet.
   // The host ends it the moment it exists (a host from before this field answers NO_SUCH_CALL; the client then

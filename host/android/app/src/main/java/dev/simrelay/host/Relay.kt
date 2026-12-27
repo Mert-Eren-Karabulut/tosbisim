@@ -326,7 +326,11 @@ object Relay {
             Envelope.BodyCase.CALL_ACTION ->
                 if (env.callAction.action == dev.simrelay.protocol.v1.CallAction.Action.ANSWER && !VoiceGate.fullVoice)
                     error(d, env.seq, Error.Code.BAD_REQUEST, "no call audio on this host yet: run the call test")
-                else CallRegistry.action(env.callAction)?.let { error(d, env.seq, Error.Code.NO_SUCH_CALL, it) }
+                else CallRegistry.action(env.callAction)?.let {
+                    // "No such call" ends the call on the phone: only for a call this host does not have. A join the
+                    // network or the SIM will not do is a refusal, and both calls go on (27 Dec 2026)
+                    error(d, env.seq, if (it.startsWith("no such call")) Error.Code.NO_SUCH_CALL else Error.Code.BAD_REQUEST, it)
+                }
             Envelope.BodyCase.DIAL ->
                 if (!VoiceGate.fullVoice && !env.dial.voiceTest)
                     error(d, env.seq, Error.Code.BAD_REQUEST, "no call audio on this host yet: run the call test")

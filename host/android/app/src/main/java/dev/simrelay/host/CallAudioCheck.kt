@@ -66,7 +66,7 @@ object CallAudioCheck {
         leanFromIn.set(-1); leanFromDropped.set(0)
         internet = false; held = false; hotspotAtStart = hotspot
         fadeHci = ""; fadeAsked.set(false)
-        LinkSignal.begin()
+        LinkSignal.begin(); MobileSignal.begin()
     }
 
     /** The call's Bluetooth audio went lean now ([LeanAudio]); the first time counts. */
@@ -178,6 +178,8 @@ object CallAudioCheck {
             .put("link_small", LinkRadio.smallText()).put("lean", b.lean()).put("pairs", LinkRadio.pairs)
             // How strongly this phone heard the other one through the call ([LinkSignal])
             .put("signal", LinkSignal.summary().ifEmpty { "-" })
+            // ... and how strong its own mobile network was, with what its internet ran over at the end ([MobileSignal])
+            .put("mobile", MobileSignal.summary().ifEmpty { "-" }).put("uplink", runCatching { HostWifi.uplinkKind() }.getOrDefault("?"))
         // A call whose audio left Bluetooth for the internet: what the chip did with the seconds before that
         val fade = fadeHci
         if (fade.isNotEmpty()) detail.put("hci_fade", fade)

@@ -239,6 +239,8 @@ class BleLink(
         override fun run() {
             if (!calling) return
             for (g in clients.values) runCatching { g.readRemoteRssi() }
+            // ... and this phone's mobile network beside it: a call over the internet rides on that ([MobileSignal])
+            MobileSignal.look(ctx)?.let { Log.i(TAG, it) }
             main.postDelayed(this, 5_000)
         }
     }

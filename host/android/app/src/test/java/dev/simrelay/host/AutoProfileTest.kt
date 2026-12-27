@@ -40,6 +40,25 @@ class AutoProfileTest {
         assertTrue(said, "from the sound card" in said)
     }
 
+    @Test fun theRoutesFrontEndWinsOverAListedPcmOfAnotherFrontEnd() {
+        // A Mi A2 Lite on a custom Android 11 (24 Dec 2026): the path names MultiMedia2, the platform file lists 27
+        val daisyPaths = """<mixer><path name="incall_music_uplink">
+            <ctl name="Incall_Music Audio Mixer MultiMedia2" value="1" /></path>
+            <path name="incall_music_uplink2"><ctl name="Incall_Music_2 Audio Mixer MultiMedia2" value="1" /></path></mixer>"""
+        val daisyPcms = mapOf("MultiMedia1" to 0, "MultiMedia2" to 1, "MultiMedia10" to 27, "VoiceMMode1" to 34)
+        val (p, said) = build(listOf(daisyPaths), pcmIds = listOf(27), pcms = daisyPcms)
+        assertEquals(1, p!!.json.getJSONObject("inject").getInt("pcm"))
+        assertEquals("Incall_Music Audio Mixer MultiMedia2", p.json.getJSONObject("inject").getJSONObject("route_by_session").getString("1"))
+        assertTrue(said, "list PCM 27 for it, which is MultiMedia10" in said)
+        // The two agree: nothing changes, and nothing is said
+        val (same, saidSame) = build(listOf(daisyPaths), pcmIds = listOf(1), pcms = daisyPcms)
+        assertEquals(1, same!!.json.getJSONObject("inject").getInt("pcm"))
+        assertFalse(saidSame, "which is" in saidSame)
+        // A listed PCM that is no MultiMedia front end by the card's names stays as the vendor wrote it
+        val odd = mapOf("MultiMedia1" to 0, "MultiMedia2" to 1, "Incall Music (*)" to 27)
+        assertEquals(27, build(listOf(daisyPaths), pcmIds = listOf(27), pcms = odd).first!!.json.getJSONObject("inject").getInt("pcm"))
+    }
+
     @Test fun theVendorsPathStillWins() {
         val (p, said) = build(listOf(stockPaths))
         val j = p!!.json

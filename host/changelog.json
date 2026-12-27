@@ -1,5 +1,11 @@
 [
   {
+    "version": "0.12.68",
+    "code": 104,
+    "en": "Conference calls: with a call up, a second one can be added from the TosbiSim app on your phone, and the two can be joined into one call, where the SIM's network allows it (needs the new version of the app too). Call audio on phones whose audio files name one sound channel for calls while the call route uses another (a Mi A2 Lite on a custom ROM): the route's own channel is used now, so the call test can pass there. During calls the host now notes its mobile signal, to find where the sound of calls over the internet gets lost.",
+    "tr": "Konferans görüşmesi: bir arama sürerken telefonunuzdaki TosbiSim uygulamasından ikinci bir arama eklenebiliyor ve SIM'in şebekesi izin veriyorsa ikisi tek aramada birleştirilebiliyor (uygulamanın yeni sürümü de gerekir). Ses dosyaları aramalar için bir ses kanalını gösterirken arama yolu başka bir kanalı kullanan telefonlarda (özel ROM'lu bir Mi A2 Lite) arama sesi: artık yolun kendi kanalı kullanılıyor, böylece arama testi orada geçebiliyor. Ana cihaz artık aramalar sırasında mobil sinyalini not ediyor; internet üzerinden yapılan aramalarda sesin nerede kaybolduğunu bulmak için."
+  },
+  {
     "version": "0.12.67",
     "code": 103,
     "en": "Choppy calls over Bluetooth on Samsung hosts with a MediaTek MT6768 chip (Galaxy A31, Galaxy A13): on these phones the Bluetooth chip sends in very small radio packets, and nothing the host asks changes that. On these hosts, calls over Bluetooth now use a lower bit rate from the first second, one that such a link can carry. Other hosts are not affected.",

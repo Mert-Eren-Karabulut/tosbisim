@@ -26,6 +26,10 @@ class CallMonitor : InCallService() {
         val cb = object : Call.Callback() {
             override fun onStateChanged(c: Call, state: Int) = CallRegistry.changed(c)
             override fun onConnectionEvent(c: Call, event: String, extras: android.os.Bundle?) = CallRegistry.connectionEvent(c, event)
+            // A call's place in a conference: what it can be joined with, the conference call it hangs in, its parties
+            override fun onConferenceableCallsChanged(c: Call, calls: MutableList<Call>) = CallRegistry.conferenceChanged(c)
+            override fun onParentChanged(c: Call, parent: Call?) = CallRegistry.conferenceChanged(c)
+            override fun onChildrenChanged(c: Call, children: MutableList<Call>) = CallRegistry.conferenceChanged(c)
         }
         call.registerCallback(cb)
         callbacks[call] = cb

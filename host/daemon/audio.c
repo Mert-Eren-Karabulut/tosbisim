@@ -459,6 +459,37 @@ static struct pcm *open_pcm(int device, unsigned flags, unsigned rate, unsigned 
     return open_pcm_n(device, flags, rate, channels, frame, flags == PCM_IN ? CAP_PERIODS : 2);
 }
 
+// What the card's open streams run with, into the log, at most once in 30 s. A Redmi 12 (MediaTek mt6768, Android 13)
+// refused the set-up of both call streams for a whole call ("cannot set hw params: Invalid argument" every half
+// second for 20 s, 23 Dec 2026) though its answer to the rate and channel question had allowed what was asked, and
+// took the same set-up the moment the call ended: something that ran during the call ruled it out, and the log
+// held nothing that said what ran. The phone's own streams of that moment (the call's among them) say it.
+static void log_running_streams(void) {
+    static time_t last;
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    if (last && now.tv_sec - last < 30) return;
+    last = now.tv_sec ? now.tv_sec : 1;
+    int found = 0;
+    for (int dev = 0; dev < 64; dev++) {
+        for (int play = 0; play < 2; play++) {
+            char path[80], text[256];
+            snprintf(path, sizeof(path), "/proc/asound/card%d/pcm%d%c/sub0/hw_params", g_cfg.card, dev, play ? 'p' : 'c');
+            int fd = open(path, O_RDONLY | O_CLOEXEC);
+            if (fd < 0) continue;
+            ssize_t n = read(fd, text, sizeof(text) - 1);
+            close(fd);
+            if (n <= 0) continue;
+            text[n] = 0;
+            if (!strncmp(text, "closed", 6) || !strncmp(text, "no setup", 8)) continue;
+            for (char *s = text; *s; s++) if (*s == '\n') *s = ' ';
+            LOGI("running stream: pcm %d %s: %s", dev, play ? "out" : "in", text);
+            found++;
+        }
+    }
+    if (!found) LOGI("running streams: none set up (or none to read)");
+}
+
 static struct pcm *open_pcm_n(int device, unsigned flags, unsigned rate, unsigned channels, unsigned frame, unsigned periods) {
     struct pcm_config c = {
         .channels = channels, .rate = rate, .period_size = frame, .period_count = periods,
@@ -475,6 +506,11 @@ static struct pcm *open_pcm_n(int device, unsigned flags, unsigned rate, unsigne
     if (!pcm || !ta.is_ready(pcm)) {
         LOGE("pcm_open card %d dev %d (%s): %s", g_cfg.card, device, flags == PCM_IN ? "in" : "out",
              pcm ? ta.get_error(pcm) : "null");
+        if (pcm && strstr(ta.get_error(pcm), "hw params")) {
+            LOGI("asked of pcm %d %s: S16_LE, %u ch, %u Hz, period %u x %u", device, flags == PCM_IN ? "in" : "out",
+                 channels, rate, frame, periods);
+            log_running_streams();
+        }
         if (pcm) ta.close(pcm);
         return NULL;
     }

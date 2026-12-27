@@ -38,6 +38,21 @@ object CallRegistry {
     private val owned: MutableSet<String> = ConcurrentHashMap.newKeySet()   // call ids the iPhone dialled or answered
     private lateinit var app: Context
 
+    // ------------------------------------------------------------------ conference
+    // The phone knows each party of a conference as the call it was before the join: same id, same number, marked
+    // CallEvent.conference. Android's conference call itself ([conf]) is never passed on as a call. What Android does
+    // with the joined calls differs by network ([ConferenceBook]); a member whose own call is gone is "virtual": its
+    // events are its last real one with the conference's state.
+    @Volatile private var conf: Call? = null
+    @Volatile private var confOwned = false                     // the phone asked for the join that made it
+    private val book = ConferenceBook()
+    private val fates = ConcurrentHashMap<String, ConferenceBook.Fate>()   // ids whose end was looked at once
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+    private fun isConference(call: Call) = call.details.hasProperty(Call.Details.PROPERTY_CONFERENCE)
+    private fun inConference(call: Call): Boolean = conf?.let { c -> call.parent === c || c.children.any { it === call } } == true
+    /** Every call Android has, the conference call among them: what decides whose audio runs and whether any is left. */
+    private fun everyCall(): List<Call> = byId.values + listOfNotNull(conf)
+
     fun init(ctx: Context) { app = ctx.applicationContext }
 
     // Ownership outlives a host restart mid-call (keep-alive, update, crash): keyed by Telecom's creation time, which
@@ -51,8 +66,14 @@ object CallRegistry {
         prefs.edit().putStringSet("owned", (keep + key(call)).toSet()).apply()
     }
     /** The iPhone dialled or answered it (a conference: any of its calls). */
-    private fun isOwned(call: Call): Boolean =
-        ids[call] in owned || call.children.any { ids[it] in owned } || call.parent?.let { ids[it] in owned } == true
+    private fun isOwned(call: Call): Boolean {
+        // (the conference call has no id of its own: a lookup of "no id" in the set of ids is an error, not a "no")
+        fun has(c: Call?) = c?.let { ids[it] }?.let { it in owned } == true
+        if (has(call) || call.children.any(::has) || has(call.parent)) return true
+        // The conference, or a call inside it: the phone's if it asked for the join or any party of it was its call
+        val c = conf ?: return false
+        return (call === c || call.parent === c) && (confOwned || c.children.any(::has) || book.virtualIds.any { it in owned })
+    }
 
     private fun disown(call: Call, id: String) {
         owned.remove(id)
@@ -60,6 +81,17 @@ object CallRegistry {
     }
 
     fun added(call: Call) {
+        if (isConference(call)) { conferenceUp(call); return }
+        // A party's own call inside the conference (a 4G network's list of parties): the call the phone already knows
+        // by that number goes on in it
+        val number = call.details.handle?.schemeSpecificPart.orEmpty()
+        val known = if (conf != null || book.waiting) book.adopt(number) else null
+        if (known != null) {
+            Log.i(TAG, "call ${known.take(8)}: its party's own call in the conference takes it over")
+            ids[call] = known; byId[known] = call; fates.remove(known)
+            changed(call)
+            return
+        }
         val id = UUID.randomUUID().toString()
         ids[call] = id
         byId[id] = call
@@ -82,17 +114,17 @@ object CallRegistry {
     }
 
     fun changed(call: Call) {
-        send(call)
+        if (call === conf) members() else send(call)
         if (!dialingPhase()) RootCallState.stop()
         // Audio runs while a call is ACTIVE, and for outgoing calls already while DIALING: the network's early
         // media (ringback, "number unavailable" announcements) then reaches the iPhone instead of the host.
         // The iPhone's call first: a call taken on the host can be active while the iPhone's own waits on hold.
-        val active = byId.values.filter { it.stateCompat == Call.STATE_ACTIVE }
-        val dialing = byId.values.filter { it.stateCompat == Call.STATE_DIALING }
+        val active = everyCall().filter { it.stateCompat == Call.STATE_ACTIVE }
+        val dialing = everyCall().filter { it.stateCompat == Call.STATE_DIALING }
         val audible = active.firstOrNull(::isOwned) ?: active.firstOrNull() ?: dialing.firstOrNull(::isOwned) ?: dialing.firstOrNull()
         val relayed = audible != null && isOwned(audible) && VoiceGate.allows(ids[audible]?.let { clientUuids[it] })
         HotspotPause.calls(relayed, live = liveCalls())
-        if (byId.values.any { it.stateCompat == Call.STATE_HOLDING }) CallAudioCheck.held()
+        if (everyCall().any { it.stateCompat == Call.STATE_HOLDING }) CallAudioCheck.held()
         if (relayed && audible != null) {
             BasicSilence.set(app, false)
             Daemon.callActive(Daemon.profile()?.sessionForSlot(maxOf(slotOf(audible), 0)) ?: (maxOf(slotOf(audible), 0) + 1),
@@ -107,31 +139,126 @@ object CallRegistry {
     }
 
     fun removed(call: Call) {
+        if (call === conf) { conferenceOver(call); return }
         val id = ids.remove(call) ?: return
-        if (lastSent.remove(id)?.state != CallEvent.State.ENDED) Relay.callEvent(event(call, forceEnded = true, id = id))
+        // A newer call carries this id on (a party's own call in the conference): nothing of the id's ends here
+        if (byId[id] !== call) return
         byId.remove(id)
-        clientUuids.remove(id)
-        alertingIds.remove(id)
-        if (!dialingPhase()) RootCallState.stop()
+        when (fate(call, id)) {
+            // It lives on in the conference, or waits for one: the phone keeps the call, with all that hangs on its id
+            ConferenceBook.Fate.MEMBER -> { sendVirtual(id); afterRemoval(); return }
+            ConferenceBook.Fate.WAIT -> { afterRemoval(); return }
+            ConferenceBook.Fate.ENDED -> {}
+        }
+        if (lastSent.remove(id)?.state != CallEvent.State.ENDED) Relay.callEvent(event(call, forceEnded = true, id = id))
+        forget(id)
         disown(call, id)
-        if (byId.values.none { it.stateCompat == Call.STATE_ACTIVE || it.stateCompat == Call.STATE_DIALING }) Daemon.callIdle(quiet = noCallLeft())
+        afterRemoval()
+    }
+
+    private fun forget(id: String) { clientUuids.remove(id); alertingIds.remove(id); fates.remove(id); lastSent.remove(id) }
+
+    private fun afterRemoval() {
+        if (!dialingPhase()) RootCallState.stop()
+        if (everyCall().none { it.stateCompat == Call.STATE_ACTIVE || it.stateCompat == Call.STATE_DIALING }) Daemon.callIdle(quiet = noCallLeft())
         HotspotPause.calls(relayed = false, live = liveCalls())     // a call that's still relayed says so at its next change
     }
+
+    /** What an ended call of the phone's is: over, or a party of the conference from now on ([ConferenceBook]); asked once. */
+    private fun fate(call: Call, id: String): ConferenceBook.Fate = fates.getOrPut(id) {
+        val dc = call.details.disconnectCause
+        val plain = dc?.code in setOf(DisconnectCause.LOCAL, DisconnectCause.REMOTE, DisconnectCause.REJECTED, DisconnectCause.MISSED,
+            DisconnectCause.BUSY, DisconnectCause.ERROR, DisconnectCause.CANCELED, DisconnectCause.RESTRICTED)
+        val merged = dc?.reason?.contains("MERGED", ignoreCase = true) == true
+        val f = book.gone(id, plain, merged, conf != null, android.os.SystemClock.elapsedRealtime())
+        if (f != ConferenceBook.Fate.ENDED) Log.i(TAG, "call ${id.take(8)} ended by the join (${dc?.code}/${dc?.reason.orEmpty().take(40)}): " +
+            if (f == ConferenceBook.Fate.MEMBER) "a party of the conference" else "waiting for the conference call")
+        if (f == ConferenceBook.Fate.WAIT) main.postDelayed(::limboOver, ConferenceBook.LIMBO_MS + 100)
+        f
+    }
+
+    /** Calls that ended in a join whose conference never came: over after all. */
+    private fun limboOver() {
+        for (id in book.expired(android.os.SystemClock.elapsedRealtime())) {
+            Log.i(TAG, "call ${id.take(8)}: no conference came of the join: ended")
+            endVirtual(id, CallEvent.DisconnectCause.CAUSE_UNSPECIFIED)
+        }
+    }
+
+    private fun endVirtual(id: String, cause: CallEvent.DisconnectCause) {
+        lastSent.remove(id)?.takeIf { it.state != CallEvent.State.ENDED }?.let {
+            Relay.callEvent(it.toBuilder().setState(CallEvent.State.ENDED).setCause(cause).setConference(false).setCanMerge(false)
+                .setStateSinceMs(System.currentTimeMillis()).build())
+        }
+        forget(id)
+        owned.remove(id)
+    }
+
+    /** Android's conference call appeared: not a call for the phone, the frame its parties' calls hang in. */
+    private fun conferenceUp(call: Call) {
+        conf = call
+        val adopted = book.conferenceUp()
+        Log.i(TAG, "conference call up: state=${call.stateCompat}, ${call.children.size} calls of its own, ${book.virtualIds.size} parties without one" +
+            (if (adopted.isEmpty()) "" else " (${adopted.size} had waited for it)"))
+        changed(call)
+    }
+
+    private fun conferenceOver(call: Call) {
+        conf = null; confOwned = false
+        val cause = cause(call.details.disconnectCause)
+        val ended = book.conferenceOver()
+        Log.i(TAG, "conference call over: ${ended.size} parties without a call of their own end with it")
+        ended.forEach { endVirtual(it, cause) }
+        byId.values.forEach(::send)                          // a party left on its own is a plain call again
+        afterRemoval()
+    }
+
+    /** The conference changed (held, back, a party more or less): every member says where it stands. */
+    private fun members() {
+        byId.values.forEach(::send)
+        book.virtualIds.forEach(::sendVirtual)
+    }
+
+    private fun virtualEvent(id: String): CallEvent? {
+        val c = conf ?: return null
+        val last = lastSent[id] ?: return null
+        val state = if (c.stateCompat == Call.STATE_HOLDING) CallEvent.State.HOLDING else CallEvent.State.ACTIVE
+        return last.toBuilder().setState(state).setConference(true).setCanMerge(false)
+            .setCause(CallEvent.DisconnectCause.CAUSE_UNSPECIFIED).setAlerting(false).setAlertingKnown(false)
+            .setStateSinceMs(if (last.state == state) last.stateSinceMs else System.currentTimeMillis()).build()
+    }
+
+    private fun sendVirtual(id: String) {
+        val e = virtualEvent(id) ?: return
+        val prev = lastSent.put(id, e)
+        if (prev == null || prev.state != e.state || prev.conference != e.conference) Relay.callEvent(e)
+    }
+
+    /** Android's word on a call's place in a conference changed (what it can be joined with, its conference call). */
+    fun conferenceChanged(call: Call) { if (call === conf) members() else if (ids[call] != null) send(call) }
 
     /**
      * Every call on the phone is over or being hung up: what is still to come from the earpiece is Android's own tone
      * for the call's end, which the host keeps silent ([Daemon.callIdle]). Another call (one that rings, the owner's
      * own) needs the phone's outputs as they are.
      */
-    private fun noCallLeft() = byId.values.none { it.stateCompat != Call.STATE_DISCONNECTED && it.stateCompat != Call.STATE_DISCONNECTING }
+    private fun noCallLeft() = everyCall().none { it.stateCompat != Call.STATE_DISCONNECTED && it.stateCompat != Call.STATE_DISCONNECTING }
 
     /** Any call not yet over (a held one counts: the hotspot stays paused through a hold). */
-    private fun liveCalls() = byId.values.any { it.stateCompat != Call.STATE_DISCONNECTED }
+    private fun liveCalls() = everyCall().any { it.stateCompat != Call.STATE_DISCONNECTED }
 
     private fun send(call: Call) {
         val e = event(call)
+        if (e.callId.isEmpty() || byId[e.callId] !== call) return
+        // An end that is a join is no end for the phone ([fate]); what it is then is said when Android removes the call
+        if (e.state == CallEvent.State.ENDED) {
+            // Still hanging up: Android has not said why yet. Only a call of a join just asked for waits for that
+            if (call.stateCompat != Call.STATE_DISCONNECTED) { if (book.pending(e.callId, android.os.SystemClock.elapsedRealtime())) return }
+            else if (fate(call, e.callId) != ConferenceBook.Fate.ENDED) return
+        }
         val prev = lastSent.put(e.callId, e)
-        if (prev == null || prev.state != e.state || prev.alerting != e.alerting || prev.alertingKnown != e.alertingKnown) Relay.callEvent(e)
+        if (prev == null || prev.state != e.state || prev.alerting != e.alerting || prev.alertingKnown != e.alertingKnown ||
+            prev.conference != e.conference || prev.canMerge != e.canMerge) Relay.callEvent(e)
     }
 
     // ------------------------------------------------------------------ ringback
@@ -180,24 +307,80 @@ object CallRegistry {
     }
 
     /** Any call at all (ringing, dialling, active or held): cheap, and safe before [init]. */
-    fun anyCall(): Boolean = byId.isNotEmpty()
+    fun anyCall(): Boolean = byId.isNotEmpty() || conf != null
 
     /** Current calls, for replay after the client reconnects. */
-    fun snapshot(): List<CallEvent> = byId.values.map { event(it) }
+    fun snapshot(): List<CallEvent> = byId.values.map { event(it) } + book.virtualIds.mapNotNull(::virtualEvent)
 
     fun action(a: CallAction): String? {
         if (a.callId.isEmpty() && a.clientCallUuid.isNotEmpty() && a.action == CallAction.Action.HANG_UP) return cancelDial(a.clientCallUuid)
-        val call = byId[a.callId] ?: return "no such call ${a.callId}"
-        Log.i(TAG, "client action ${a.action} on ${a.callId}")
+        // A party of the conference without a call of its own: what is asked of it is asked of the conference
+        val own = byId[a.callId]
+        val call = own ?: conf?.takeIf { book.isVirtual(a.callId) } ?: return "no such call ${a.callId}"
+        // Holding and tones are the whole conference's: a call inside one has neither of its own
+        val whole = if (own != null && inConference(own)) conf ?: call else call
+        Log.i(TAG, "client action ${a.action} on ${a.callId}" + if (call === conf || whole === conf) " (in the conference)" else "")
         when (a.action) {
             CallAction.Action.ANSWER -> { own(call, a.callId); call.answer(VideoProfile.STATE_AUDIO_ONLY) }
             CallAction.Action.REJECT -> call.reject(false, null)
             CallAction.Action.HANG_UP -> call.disconnect()
-            CallAction.Action.HOLD -> call.hold()
-            CallAction.Action.UNHOLD -> call.unhold()
-            CallAction.Action.DTMF -> a.dtmf.firstOrNull()?.let { call.playDtmfTone(it); call.stopDtmfTone() }
+            CallAction.Action.HOLD -> whole.hold()
+            CallAction.Action.UNHOLD -> whole.unhold()
+            CallAction.Action.DTMF -> a.dtmf.firstOrNull()?.let { whole.playDtmfTone(it); whole.stopDtmfTone() }
+            CallAction.Action.MERGE -> return merge(whole)
             else -> return "bad action ${a.action}"
         }
+        return null
+    }
+
+    /** adb debug ([HostService] CALL_ACTION): the calls as the phone would be told of them, and an action as it would ask. */
+    fun debug(what: String, start: String) {
+        fun said() = snapshot().joinToString("; ") {
+            "${it.callId.take(8)} ${it.state}" + (if (it.conference) " conference" else "") + (if (it.canMerge) " can-merge" else "")
+        }.ifEmpty { "none" }
+        Log.i(TAG, "calls now: ${said()}")
+        val act = when (what) {
+            "answer" -> CallAction.Action.ANSWER
+            "hold" -> CallAction.Action.HOLD
+            "unhold" -> CallAction.Action.UNHOLD
+            "hangup" -> CallAction.Action.HANG_UP
+            "merge" -> CallAction.Action.MERGE
+            else -> return
+        }
+        val id = snapshot().map { it.callId }.firstOrNull { start.isNotEmpty() && it.startsWith(start) }
+            ?: snapshot().firstOrNull { act != CallAction.Action.MERGE || it.canMerge }?.callId
+            ?: run { Log.i(TAG, "debug $what: no call for it"); return }
+        Log.i(TAG, "debug $what on ${id.take(8)} -> ${action(CallAction.newBuilder().setCallId(id).setAction(act).build()) ?: "asked"}")
+        main.postDelayed({ Log.i(TAG, "calls now: ${said()}") }, 600)
+    }
+
+    /** Can this call be joined with another of the phone's (or with its conference) right now, by Android's word? */
+    private fun canMerge(call: Call): Boolean {
+        val live = setOf(Call.STATE_ACTIVE, Call.STATE_HOLDING)
+        if (call.stateCompat !in live) return false
+        // A party of the conference is joined as the conference is, and only with a call outside it: Android goes on
+        // calling two calls joinable that are in one conference already (an emulator with two calls, 27 Dec 2026)
+        val mine = inConference(call)
+        if (byId.values.none { it !== call && it.stateCompat in live && !(mine && inConference(it)) }) return false
+        val whole = if (mine) conf ?: call else call
+        return whole.conferenceableCalls.isNotEmpty() || whole.details.can(Call.Details.CAPABILITY_MERGE_CONFERENCE)
+    }
+
+    /**
+     * Join [call] with the phone's other call, or with the conference it already has. Android names what a call can
+     * be joined with ([Call.getConferenceableCalls]); an existing conference first, so a third party is added to it.
+     * What the network makes of the calls afterwards is followed in [added], [removed] and [ConferenceBook].
+     */
+    private fun merge(call: Call): String? {
+        val live = setOf(Call.STATE_ACTIVE, Call.STATE_HOLDING)
+        val others = call.conferenceableCalls
+        val other = others.firstOrNull { it === conf } ?: others.firstOrNull { it.stateCompat in live }
+        if (other == null && !call.details.can(Call.Details.CAPABILITY_MERGE_CONFERENCE)) return "these calls cannot be joined"
+        book.mergeAsked(byId.filterValues { it.stateCompat in live }.mapValues { it.value.details.handle?.schemeSpecificPart.orEmpty() },
+            android.os.SystemClock.elapsedRealtime())
+        confOwned = true
+        Log.i(TAG, "joining calls: " + if (other != null) "${ids[call]?.take(8) ?: "the conference"} with ${ids[other]?.take(8) ?: "the conference"}" else "by the call's own merge")
+        if (other != null) call.conference(other) else call.mergeConference()
         return null
     }
 
@@ -271,6 +454,8 @@ object CallRegistry {
             .setClientCallUuid(clientUuids[callId].orEmpty())
             .setAlerting(state == CallEvent.State.DIALING && callId in alertingIds)
             .setAlertingKnown(state == CallEvent.State.DIALING && alertingKnown(call))
+            .setConference(state != CallEvent.State.ENDED && inConference(call))
+            .setCanMerge(state != CallEvent.State.ENDED && isOwned(call) && runCatching { canMerge(call) }.getOrDefault(false))
             .build()
     }
 
