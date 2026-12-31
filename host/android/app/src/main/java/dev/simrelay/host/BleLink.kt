@@ -230,6 +230,22 @@ class BleLink(
     // (15 ms steps). A short interval cuts audio transit time and burstiness; BALANCED saves battery when idle.
     private val clients = ConcurrentHashMap<String, BluetoothGatt>()
     @Volatile private var wantHigh = false
+    /**
+     * Phones whose client role here was made for an earlier link: the phone has begun a new link and Android told this
+     * app nothing of it. A Redmi Note 8 Pro (Android 11) whose iPhone lost the link and had it back 1.2 s later
+     * (29 Dec 2026, 08:33: "link down Unknown error", "link up" in the iPhone's log) got no disconnect and no connect,
+     * for its server or for its client role: only the new link's radio mode, the phone's MTU exchange and its
+     * subscription. The client role of the old link stayed, so none was made, and no MTU request went out on the new
+     * link: the one thing that makes a MediaTek chip send long radio packets ([askLongPackets]). The link ran at the
+     * call's fast rate (15 ms, the old role's request still worked) and at 27-byte packets: the iPhone got 22 to 36
+     * of 50 frames a half-second at -42 to -74 dBm in every call until the next announced link nine hours later (four
+     * calls, all moved to the internet), where every call on a link with a client role of its own stayed on Bluetooth
+     * (fifteen calls of 27 to 29 Dec). Four such links in that host's log in four days (27 to 30 Dec 2026), 7 of 151 in all.
+     *
+     * A phone exchanges the MTU once per link, as the link begins, before it subscribes: on an announced link no
+     * client role exists yet at that moment (it is made at the subscription). One that does exist is the old link's.
+     */
+    private val staleClient: MutableSet<String> = ConcurrentHashMap.newKeySet()
     /** Disconnects ignored because the stack still listed the link: looked at again when our client role goes. */
     private val ignoredDown: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
@@ -304,17 +320,21 @@ class BleLink(
         // (most links: "client role up" at 16:52:33.977 and .989 on a Redmi Note 9 Pro, 16 Dec 2026) had two looks,
         // the first took the answer away and the second found none: 0.12.65 then asked the socket service on hosts
         // whose request had been answered within 10 ms, and said "no MTU answer" of them (four hosts that day)
+        // 10 s, not 3: the request waits behind Android's own reading of the phone's services on a new client role,
+        // and a Redmi Note 8 Pro's answers came 0.1 to 8.5 s after "client role up" (106 links, 19 Nov to 31 Dec 2026,
+        // 48 of them later than 3 s, typically 2.8 s): hosts with an answer on its way asked the socket service too
+        // and reported "no MTU answer" (six hosts in the first two days of 0.12.68)
         if (mtuAnswered.putIfAbsent(g, false) != null) return
         main.postDelayed({
             if (clients.values.none { it === g } || mtuAnswered[g] != false) return@postDelayed
             val mac = g.device.address
             Thread({
                 val r = RootBt.longPackets(ctx, mac)
-                Log.i(TAG, "client role: ${if (ok) "no answer to" else "no"} MTU request after 3 s: the chip asked for long radio packets through the socket service -> $r")
+                Log.i(TAG, "client role: ${if (ok) "no answer to" else "no"} MTU request after 10 s: the chip asked for long radio packets through the socket service -> $r")
                 Diag.event("long_packets_asked", org.json.JSONObject().put("what", r.substringBefore(':').take(60))
                     .put("why", if (ok) "no MTU answer" else "MTU request refused"), withLog = false, onceFor = Diag.version())
             }, "long-packets").apply { isDaemon = true }.start()
-        }, 3_000)
+        }, 10_000)
     }
     private val mtuAnswered = ConcurrentHashMap<BluetoothGatt, Boolean>()
 
@@ -322,7 +342,16 @@ class BleLink(
         val prio = if (wantHigh) BluetoothGatt.CONNECTION_PRIORITY_HIGH else BluetoothGatt.CONNECTION_PRIORITY_BALANCED
         val existing = clients[d.address]
         var dead: BluetoothGatt? = null
-        if (existing != null) {
+        if (existing != null && staleClient.remove(d.address)) {
+            // The old link's role ([staleClient]): its requests for the rate still work, but this link has had no
+            // request for long radio packets. A new role asks both as it comes up; the old one is closed after it
+            // stands, as a dead one is (below)
+            Log.i(TAG, "client role of the earlier link replaced")
+            clients.remove(d.address, existing)
+            dead = existing
+            if (wantHigh) fastAsk = "client role replaced"
+            Diag.event("link_replaced_unannounced", org.json.JSONObject().put("what", "client role replaced"), withLog = false, onceFor = Diag.version())
+        } else if (existing != null) {
             val ok = runCatching { existing.requestConnectionPriority(prio) }.getOrDefault(false)
             Log.i(TAG, "connection priority ${if (wantHigh) "HIGH" else "BALANCED"} -> $ok")
             if (ok) { if (wantHigh) fastAsk = "asked"; return }
@@ -344,7 +373,8 @@ class BleLink(
                     Log.i(TAG, "client role up; connection priority ${if (wantHigh) "HIGH" else "BALANCED"} -> ${g.requestConnectionPriority(p)}")
                     askLongPackets(g)
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                    clients.remove(d.address, g); mtuAnswered.remove(g); g.close()
+                    if (clients.remove(d.address, g)) staleClient.remove(d.address)
+                    mtuAnswered.remove(g); g.close()
                     // Our own client role was what kept the link listed: the iPhone's disconnect was real. Ignored, it left
                     // the host serving a dead link, advertising off and the iPhone in the room unserved (5 times, 20-24
                     // Oct 2026, after calls)
@@ -372,9 +402,20 @@ class BleLink(
         dead?.let { mtuAnswered.remove(it); runCatching { it.close() } }
     }
 
+    /**
+     * adb debug ([HostService] LINK_TEST): take each subscribed phone's client role for an earlier link's and replace
+     * it, as an unannounced new link does. The log then has "client role of the earlier link replaced", "client role
+     * up" and the MTU answer. On a link that is not new this asks the phone for the MTU a second time.
+     */
+    fun debugReplaceRoles() {
+        val ds = subscribers()
+        Log.i(TAG, "LINK_TEST: ${ds.size} subscribed phone(s), ${clients.size} client role(s)")
+        for (d in ds) if (clients[d.address] != null) { staleClient.add(d.address); applyPriority(d) }
+    }
+
     /** Bluetooth goes off: every client role dies with the stack and is told nothing, so none may be kept for the next link. */
     private fun dropClients() {
-        val gone = clients.values.toList(); clients.clear(); mtuAnswered.clear()
+        val gone = clients.values.toList(); clients.clear(); mtuAnswered.clear(); staleClient.clear()
         gone.forEach { runCatching { it.close() } }
         if (gone.isNotEmpty()) Log.i(TAG, "Bluetooth turning off: ${gone.size} client role(s) dropped")
     }
@@ -524,6 +565,10 @@ class BleLink(
         override fun onMtuChanged(device: BluetoothDevice, m: Int) {
             mtu[device.address] = m
             Log.i(TAG, "mtu ${device.address} = $m")
+            // The phone's MTU exchange is how a link begins. A client role already here is the last link's, and
+            // Android said nothing of the change: a fresh one is made as the phone subscribes ([staleClient])
+            if (clients[device.address] != null && staleClient.add(device.address))
+                Log.w(TAG, "a new link from ${device.address} that Android did not announce: its client role is the old link's, a new one at the subscription")
         }
 
         override fun onDescriptorWriteRequest(device: BluetoothDevice, requestId: Int, d: BluetoothGattDescriptor,
@@ -537,7 +582,7 @@ class BleLink(
                     // Subscribed during a call: the fast interval applies to it too (it was only asked for on a change)
                     // In a call: its fast rate. Always: the client role itself, which asks for long radio packets as it
                     // comes up ([askLongPackets]); before, a link had none until its first call
-                    if (wantHigh || clients[device.address] == null) applyPriority(device)
+                    if (wantHigh || clients[device.address] == null || device.address in staleClient) applyPriority(device)
                 }
             }
             if (responseNeeded) gatt?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)

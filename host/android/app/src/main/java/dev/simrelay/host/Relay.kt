@@ -138,6 +138,8 @@ object Relay {
             }
         }, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
         DataUsage.init(app, statusChanged)
+        Airplane.watch(app, statusChanged)
+        AwayCalls.init(app)
         Hotspot.watch(app, statusChanged)
         HostWifi.start(app, near = ::bleNear, inCall = { CallRegistry.snapshot().any { it.state != CallEvent.State.ENDED } },
             paired = { pinned() != null }, hotspotOn = { Hotspot.isOnOrStarting(app) }, changed = statusChanged)
@@ -197,6 +199,8 @@ object Relay {
     /** A call-audio profile appeared (built after a daemon restart): the client can offer the call test. Before
      *  [start] there is no one to tell: the Hello's status carries it. */
     fun voiceChanged() { if (started()) main.post(pushStatus) }
+    /** adb debug ([HostService] LINK_TEST). */
+    fun debugReplaceRoles() { if (::ble.isInitialized) main.post { ble.debugReplaceRoles() } }
     fun pairingOpen(): Boolean = SystemClock.elapsedRealtime() < pairingUntil
     fun pairingSecondsLeft(): Int = ((pairingUntil - SystemClock.elapsedRealtime()) / 1000).coerceAtLeast(0).toInt()
 
@@ -229,6 +233,7 @@ object Relay {
             RemoteCall.close("call ended")
             main.post { HostWifi.evaluate("call ended") }
         }
+        AwayCalls.event(e, reached = targets().isNotEmpty())
         broadcast(Envelope.newBuilder().setCallEvent(e))
         // No iPhone on Bluetooth: the app may be closed, iOS only starts it for a push. One in the room gets the event
         // above as well; it rings the same call once.
@@ -441,6 +446,17 @@ object Relay {
                 if (!MobileData.set(app, env.setMobileData.on)) error(d, env.seq, Error.Code.INTERNAL, "could not change mobile data")
                 main.postDelayed(pushStatus, 1500)
             }
+            Envelope.BodyCase.SET_AIRPLANE_MODE -> {
+                if (env.setAirplaneMode.on) return error(d, env.seq, Error.Code.BAD_REQUEST, "airplane mode can only be turned off from the phone")
+                pairExec.execute {                                  // a root shell: off the main thread
+                    val ok = Airplane.off(app)
+                    main.post {
+                        if (!ok) error(d, env.seq, Error.Code.INTERNAL, "could not turn airplane mode off")
+                        pushStatus.run()
+                        main.postDelayed(pushStatus, 8000)         // the SIM registers again: signal, VoLTE
+                    }
+                }
+            }
             Envelope.BodyCase.REMOTE_AUDIO -> {
                 val ra = env.remoteAudio
                 val c = RemoteLink.crypto
@@ -498,6 +514,10 @@ object Relay {
         Updater.informed()
         CallRegistry.snapshot().forEach { send(d, Envelope.newBuilder().setCallEvent(it)) }
         SmsStore.pending(app).forEach { send(d, Envelope.newBuilder().setSmsReceived(it)) }
+        // Calls that rang while no phone app was there: once, and let go when this link has stood a while (AwayCalls)
+        val away = AwayCalls.handOver()
+        away.forEach { send(d, Envelope.newBuilder().setCallEvent(it)) }
+        if (away.isNotEmpty()) main.postDelayed({ AwayCalls.settled(clientConnected()) }, AwayBook.SETTLE_MS + 500)
     }
 
     /**
@@ -886,6 +906,7 @@ object Relay {
             .setCallScreenHidden(Box.callScreenHidden()))
         b.setRemote(Remote.newBuilder().setEnabled(RemoteLink.enabled).setOnline(RemoteLink.online))
         b.setMobileData(MobileData.isOn(app))
+        b.setAirplaneMode(Airplane.isOn(app))
         b.setHostWifi(HostWifi.status())
         b.setUplink(uplink(b.simsList))
         Push.keyId()?.let { b.setPushKeyId(com.google.protobuf.ByteString.copyFrom(it)) }

@@ -1,5 +1,11 @@
 [
   {
+    "version": "0.12.70",
+    "code": 106,
+    "en": "Choppy Bluetooth calls after a quick reconnect: when the phone lost the Bluetooth link and had it back within a second or two, some hosts were never told, and the new link ran on short radio packets. Calls then stuttered and moved to the internet until the next reconnect. The host now notices the new link by itself and sets it up as it does every other.\n\nAirplane mode: a host that ends up in airplane mode says so, and the phone app can turn it off from the Host tab (phone app 0.1.31 on Android, 0.9.24 on iPhone).\n\nCalls that rang while the host could not reach your phone are kept and show up in the app's Recents as missed once the phone is back (same phone app versions).",
+    "tr": "Hızlı bir yeniden bağlanmadan sonra kesik kesik Bluetooth aramaları: telefon Bluetooth bağlantısını kaybedip bir iki saniye içinde geri aldığında bazı ana cihazlara bu hiç bildirilmiyordu ve yeni bağlantı kısa radyo paketleriyle çalışıyordu. Aramalar bir sonraki yeniden bağlanmaya kadar takılıyor ve internete geçiyordu. Ana cihaz artık yeni bağlantıyı kendisi fark ediyor ve onu diğerleri gibi kuruyor.\n\nUçak modu: uçak moduna geçen ana cihaz bunu bildirir ve telefondaki uygulama Ana Cihaz sekmesinden uçak modunu kapatabilir (Android'de 0.1.31, iPhone'da 0.9.24 sürümü).\n\nAna cihaz telefonunuza ulaşamazken çalan aramalar saklanır ve telefon yeniden bağlandığında uygulamanın Son Aramalar sekmesinde cevapsız olarak görünür (aynı uygulama sürümleri)."
+  },
+  {
     "version": "0.12.68",
     "code": 104,
     "en": "Conference calls: with a call up, a second one can be added from the TosbiSim app on your phone, and the two can be joined into one call, where the SIM's network allows it (needs the new version of the app too). Call audio on phones whose audio files name one sound channel for calls while the call route uses another (a Mi A2 Lite on a custom ROM): the route's own channel is used now, so the call test can pass there. During calls the host now notes its mobile signal, to find where the sound of calls over the internet gets lost.",

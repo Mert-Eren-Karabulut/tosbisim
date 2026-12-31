@@ -51,6 +51,7 @@ message Envelope {
     Unpair unpair = 63;                          // client -> host: "forget this host" on the phone (host -> client: its answer, or unasked: the host was removed)
     PushSetup push_setup = 64;                   // client -> host, over Bluetooth only: the push wake-up key
     SetHotspotCallPause set_hotspot_call_pause = 65; // client -> host: Hotspot.call_pause (only where capabilities.call_pause)
+    SetAirplaneMode set_airplane_mode = 66;          // client -> host: the host's airplane mode off (HostStatus.airplane_mode)
   }
 }
 
@@ -111,6 +112,9 @@ message HostStatus {
   HostWifi host_wifi = 14;       // the host's own Wi-Fi connection (not the hotspot)
   Uplink uplink = 15;            // what the host's own internet runs on right now
   bytes push_key_id = 16;        // first 8 bytes of sha256(PushSetup.key) the host holds; empty = none (README "Push")
+  // The host is in airplane mode: no mobile network, so no calls, texts or hotspot, while Bluetooth still serves
+  // (the host turns its Bluetooth back on by itself). A host from before this field never sets it (31 Dec 2026).
+  bool airplane_mode = 17;
   enum VoiceTier { VOICE_TIER_UNSPECIFIED = 0; BASIC = 1; FULL_VOICE = 2; }
 }
 
@@ -253,6 +257,11 @@ message CallEvent {
   // phone's other call (or its conference) right now. A host from before these fields never sets either.
   bool conference = 13;
   bool can_merge = 14;
+  // A call that rang and ended unanswered while the host had no client to tell (31 Dec 2026): sent once after the
+  // client's next Hello as ENDED, incoming, cause MISSED, with state_since_ms the time it began to ring. It is a line
+  // for the client's call history and nothing else: no call to show, to ring or to end. A client that already has an
+  // incoming call from this number around that time (it rang there by a push) has it already.
+  bool away = 15;
   enum State { STATE_UNSPECIFIED = 0; RINGING = 1; DIALING = 2; ACTIVE = 3; HOLDING = 4; ENDED = 5; }
   enum DisconnectCause { CAUSE_UNSPECIFIED = 0; LOCAL = 1; REMOTE = 2; REJECTED = 3; MISSED = 4; BUSY = 5; ERROR = 6; }
 }
@@ -268,6 +277,13 @@ message CallAction {
   // The host ends it the moment it exists (a host from before this field answers NO_SUCH_CALL; the client then
   // hangs up at the call's first CallEvent, as it always did).
   string client_call_uuid = 4;
+}
+
+// The host's airplane mode from the client. Only `on = false` is served: a host in airplane mode is no host, and
+// one put there over the internet could not be reached to be taken out again (the host answers BAD_REQUEST to true).
+// The answer is the next HostStatus (airplane_mode = false), or an Error (INTERNAL: the host's system refused).
+message SetAirplaneMode {
+  bool on = 1;
 }
 
 message Dial {

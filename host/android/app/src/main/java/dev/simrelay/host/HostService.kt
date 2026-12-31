@@ -191,6 +191,9 @@ class HostService : Service() {
             }
             // adb debug: what a pairing that brought no Hello would report now (its steps, the chip's record), into the log
             "PAIR_LOOK" -> PairWatch.debug()
+            // adb debug (root only): replace the client role of each subscribed phone, as the host does for a new link
+            // that Android did not announce ([BleLink.debugReplaceRoles])
+            "LINK_TEST" -> Relay.debugReplaceRoles()
             // adb debug (root only): push a made-up call or text to the iPhone whatever the link. --es kind call|sms
             "PUSH_TEST" -> Push.test(intent.getStringExtra("kind") ?: "sms")
             // adb debug (root only): what the phone would be told of the calls now, and an action as the phone would
@@ -206,6 +209,8 @@ class HostService : Service() {
                 SmsSender.send(this, dev.simrelay.protocol.v1.SmsSend.newBuilder().setClientMsgId("adb-" + System.currentTimeMillis())
                     .setTo(to).setBody(intent.getStringExtra("body") ?: "Test").setSlot(intent.getIntExtra("slot", -1)).build())
             }
+            // adb debug: what SetAirplaneMode(off) from the phone app does
+            "AIRPLANE_OFF" -> Thread { Log.i(TAG, "AIRPLANE_OFF -> ${Airplane.off(this)}") }.start()
             // adb debug (root only): Android's short-code question back on (--es answer ask) or answered (allow)
             "SHORT_CODES" -> RootSms.set(this, intent.getStringExtra("answer") ?: "allow", "adb")
         }

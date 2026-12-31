@@ -93,6 +93,10 @@ object Daemon {
                 volumeBefore = am.getStreamVolume(stream)
                 am.setStreamVolume(stream, am.getStreamMaxVolume(stream), 0)
                 Log.i(TAG, "call volume $volumeBefore -> ${am.getStreamVolume(stream)} of ${am.getStreamMaxVolume(stream)} for the call (the recorded downlink passes it)")
+            } else if (enter && volumeBefore < 0) {
+                // Left as it is; said, so a call whose caller came in faint can be read against it (a MediaTek host's
+                // caller at a peak of 2300 to 3100 of 32768 on 29 and 30 Dec 2026, 18500 two days before, nothing noted)
+                Log.i(TAG, "call volume ${am.getStreamVolume(stream)} of ${am.getStreamMaxVolume(stream)} (left as it is)")
             } else if (!enter && volumeBefore >= 0) {
                 am.setStreamVolume(stream, volumeBefore, 0)
                 Log.i(TAG, "call volume back at $volumeBefore")
